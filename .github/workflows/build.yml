@@ -45,7 +45,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
             libxdo-dev libssl-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev clang
 
-      - run: npm ci
+      - name: Install JS dependencies (with retry)
+        shell: bash
+        run: npm ci || (sleep 15 && npm ci) || (sleep 30 && npm ci)
 
       - name: Build app
         run: npx tauri build
