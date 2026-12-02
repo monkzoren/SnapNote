@@ -1,0 +1,837 @@
+import { Editor } from './editor/editor';
+import { Assets, renderToCanvas } from './editor/render';
+import {
+  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, type MarkerShape,
+} from './editor/doc';
+import { canvasBytes, type Platform, type Entry, type CaptureMode, type LibraryInfo } from './platform';
+import { icon } from './ui/icons';
+import { $, $$, h, esc, toast, popup } from './ui/dom';
+import { Strip, Gallery, matches } from './ui/history';
+import {
+  renderLayers, bindLayers, renderAnnotations, bindAnnotations, renderContextBar, bindContextBar,
+} from './ui/panels';
+import { Recorder, posterFrame } from './recorder';
+
+const TOOLS: { id: Tool; key: string; label: string; icon: string }[] = [
+  { id: 'select', key: 'V', label: 'Select & move', icon: 'select' },
+  { id: 'crop', key: 'C', label: 'Crop', icon: 'crop' },
+  { id: 'arrow', key: 'A', label: 'Arrow', icon: 'arrow' },
+  { id: 'line', key: 'L', label: 'Line', icon: 'line' },
+  { id: 'rect', key: 'R', label: 'Rectangle', icon: 'rect' },
+  { id: 'ellipse', key: 'E', label: 'Ellipse', icon: 'ellipse' },
+  { id: 'brush', key: 'B', label: 'Brush', icon: 'brush' },
+  { id: 'highlight', key: 'H', label: 'Highlighter', icon: 'highlight' },
+  { id: 'text', key: 'T', label: 'Text', icon: 'text' },
+  { id: 'marker', key: 'N', label: 'Numbered marker', icon: 'marker' },
+  { id: 'blur', key: 'X', label: 'Blur / pixelate', icon: 'blur' },
+];
+const TOOL_GROUPS = [['select', 'crop'], ['arrow', 'line', 'rect', 'ellipse'], ['brush', 'highlight', 'text'], ['marker', 'blur']];
+
+const MODES: { id: CaptureMode; label: string; icon: string }[] = [
+  { id: 'rect', label: 'Rectangle', icon: 'rect' },
+  { id: 'window', label: 'Window', icon: 'window' },
+  { id: 'free', label: 'Free-form', icon: 'freeform' },
+  { id: 'full', label: 'Full screen', icon: 'fullscreen' },
+];
+
+const isMac = /Mac/.test(navigator.platform);
+const MOD = isMac ? '⌘' : 'Ctrl';
+
+function load<T>(k: string, d: T): T {
+  try { const v = localStorage.getItem(`snapnote.${k}`); return v ? JSON.parse(v) : d; } catch { return d; }
+}
+function store(k: string, v: unknown) { try { localStorage.setItem(`snapnote.${k}`, JSON.stringify(v)); } catch { /* */ } }
+
+export async function startApp(p: Platform) {
+  document.body.classList.add(p.native ? 'native' : 'web');
+  if (isMac) document.body.classList.add('mac');
+  document.body.innerHTML = shell(p);
+
+  let info: LibraryInfo = await p.libraryInfo();
+  let entries: Entry[] = await p.listNotes();
+  let doc: Doc = newDoc();
+  let captureMode: CaptureMode = load('mode', info.settings.defaultMode || 'rect');
+  let delay = load('delay', 0);
+  const assets = new Assets(src => p.fileUrl(doc.id, src));
+
+  const stage = $('#stage');
+  const editor = new Editor($('#canvas-host'), doc, assets);
+  const ctxbar = $('#ctxbar');
+  const layersEl = $('#layers');
+  const annEl = $('#annotations');
+  const side = $('#side');
+  const historyPanel = $('#history');
+  const recorder = new Recorder();
+
+  const thumbUrl = (e: Entry) => p.fileUrl(e.id, 'thumb.jpg', e.updated);
+  const strip = new Strip($('#strip'), thumbUrl, id => void openNote(id));
+  const gallery = new Gallery($('#gallery-host'), thumbUrl, {
+    open: id => { void openNote(id); showGallery(false); },
+    remove: id => void removeNote(id),
+    reveal: id => void p.revealNote(id),
+    close: () => showGallery(false),
+  }, p);
+
+  // ------------------------------------------------------------------ state → UI
+  let stripQuery = '';
+  function refreshLists() {
+    const list = stripQuery ? entries.filter(e => matches(e, stripQuery, 'all')) : entries;
+    strip.activeId = gallery.activeId = doc.id;
+    strip.set(list);
+    gallery.set(entries);
+    $('#history-count').textContent = entries.length ? String(entries.length) : '';
+  }
+
+  function refreshPanels() {
+    renderLayers(layersEl, editor);
+    const active = document.activeElement;
+    if (!(active && annEl.contains(active))) renderAnnotations(annEl, editor);
+    $('#ann-count').textContent = String(markersInOrder(doc).length || '');
+  }
+
+  function refreshChrome() {
+    $<HTMLButtonElement>('#btn-undo').disabled = !editor.canUndo;
+    $<HTMLButtonElement>('#btn-redo').disabled = !editor.canRedo;
+    const empty = editor.isEmpty() && doc.kind === 'image';
+    document.body.classList.toggle('is-empty', empty);
+    document.body.classList.toggle('is-video', doc.kind === 'video');
+    const t = $<HTMLInputElement>('#doc-title');
+    if (document.activeElement !== t) t.value = empty ? '' : doc.title;
+  }
+
+  function refreshContext() {
+    const a = document.activeElement as HTMLInputElement | null;
+    if (a && ctxbar.contains(a) && (a.type === 'range' || a.type === 'color')) return; // don't rebuild mid-drag
+    renderContextBar(ctxbar, editor);
+  }
+
+  function refreshTools() {
+    $$('.rail [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === editor.tool));
+    refreshContext();
+    $('#hint').innerHTML = hintFor(editor.tool);
+  }
+
+  editor.onChange = () => { refreshPanels(); refreshChrome(); refreshContext(); scheduleSave(); };
+  editor.onSelection = () => { refreshPanels(); refreshContext(); };
+  editor.onTool = () => refreshTools();
+  editor.onView = () => { $('#zoom-val').textContent = `${Math.round(editor.view.zoom * 100)}%`; };
+  editor.onEditMarker = (m, sp) => openMarkerPopover(m, sp);
+
+  bindLayers(layersEl, editor);
+  bindAnnotations(annEl, editor);
+  bindContextBar(ctxbar, editor);
+
+  // ------------------------------------------------------------------ persistence
+  let saveTimer = 0;
+  let dirty = false;
+  function scheduleSave() {
+    if (editor.isEmpty() && doc.kind === 'image') return;
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(() => void flush(), 600);
+  }
+
+  function metaOf(d: Doc): Entry {
+    const ms = markersInOrder(d);
+    const texts = d.shapes.filter(s => s.type === 'text').map(s => (s as any).text as string);
+    return {
+      id: d.id, title: d.title, created: d.created, updated: Date.now(),
+      width: Math.round(d.crop.w), height: Math.round(d.crop.h), kind: d.kind,
+      markers: ms.length, text: [...ms.map(m => m.text), ...texts].join('\n').slice(0, 4000),
+    };
+  }
+
+  async function flush() {
+    clearTimeout(saveTimer);
+    if (!dirty) return;
+    dirty = false;
+    const d = doc;
+    try {
+      if (d.kind === 'image') {
+        await assets.whenLoaded(d);
+        const k = Math.min(1, 480 / Math.max(1, d.crop.w), 360 / Math.max(1, d.crop.h));
+        const c = renderToCanvas(d, assets, { scale: k, background: '#ffffff' });
+        await p.writeNoteFile(d.id, 'thumb.jpg', await canvasBytes(c, 'image/jpeg', 0.82));
+      }
+      const meta = metaOf(d);
+      await p.saveNote(d, meta);
+      const i = entries.findIndex(e => e.id === d.id);
+      if (i >= 0) entries[i] = meta; else entries.unshift(meta);
+      entries.sort((a, b) => b.created - a.created);
+      refreshLists();
+      setSync('saved');
+    } catch (e) {
+      console.error(e);
+      setSync('error');
+      toast('Could not save – check the library folder', 'err');
+    }
+  }
+
+  async function openNote(id: string) {
+    if (id === doc.id) return;
+    await flush();
+    const d = await p.loadNote(id);
+    if (!d) { toast('Snap not found', 'err'); return; }
+    delete (d as any).meta;
+    assets.clear();
+    doc = d;
+    editor.setDoc(d);
+    showVideo();
+    refreshLists();
+    refreshChrome();
+  }
+
+  async function removeNote(id: string) {
+    const e = entries.find(x => x.id === id);
+    if (!e) return;
+    if (!confirm(`Delete "${e.title}"? This removes it from the library folder.`)) return;
+    await p.deleteNote(id);
+    entries = entries.filter(x => x.id !== id);
+    if (id === doc.id) {
+      dirty = false;
+      doc = newDoc();
+      assets.clear();
+      editor.setDoc(doc);
+      showVideo();
+    }
+    refreshLists();
+    toast('Deleted');
+  }
+
+  // ------------------------------------------------------------------ capture
+  async function capture(append: boolean, mode = captureMode) {
+    if (append && editor.isEmpty()) append = false;
+    if (append && doc.kind === 'video') append = false;
+    await flush();
+    try {
+      await p.startCapture(mode, delay * 1000, { noteId: append ? doc.id : newNoteId(), append });
+    } catch (e) {
+      if (String(e).includes('NotAllowed') || String(e).includes('Permission')) return;
+      toast(String(e).replace(/^Error: /, ''), 'err');
+    }
+  }
+
+  p.onCaptureDone(async d => {
+    const raw = await p.takeCapture();
+    const bmp = await createImageBitmap(new ImageData(raw.data as any, raw.width, raw.height));
+    const src = `${d.imageId}.png`;
+    if (!(d.append && d.noteId === doc.id)) {
+      await flush();
+      assets.clear();
+      doc = newDoc(d.noteId);
+      editor.setDoc(doc);
+      showVideo();
+    }
+    assets.set(src, bmp);
+    editor.addImage(src, raw.width, raw.height);
+    showGallery(false);
+    refreshChrome();
+    editor.canvas.focus();
+    toast(d.append ? 'Appended to this SnapNote' : info.settings.autoCopy && p.native ? 'Captured · copied to clipboard' : 'Captured');
+  });
+  p.onHotkey(() => void capture(false));
+
+  /** Paste / drop an image file: new note if empty, otherwise append. */
+  async function addExternalImage(blob: Blob) {
+    const bmp = await createImageBitmap(blob);
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d')!.drawImage(bmp, 0, 0);
+    if (editor.isEmpty() || doc.kind === 'video') {
+      await flush();
+      assets.clear();
+      doc = newDoc();
+      editor.setDoc(doc);
+      showVideo();
+    }
+    const imageId = `img-${Date.now()}`;
+    await p.writeNoteFile(doc.id, `${imageId}.png`, blob.type === 'image/png' ? new Uint8Array(await blob.arrayBuffer()) : await canvasBytes(c));
+    assets.set(`${imageId}.png`, bmp);
+    editor.addImage(`${imageId}.png`, bmp.width, bmp.height);
+    refreshChrome();
+    toast('Image added');
+  }
+
+  window.addEventListener('paste', e => {
+    if ((e.target as HTMLElement).closest('input,textarea')) return;
+    const item = [...(e.clipboardData?.items ?? [])].find(i => i.type.startsWith('image/'));
+    const f = item?.getAsFile();
+    if (f) { e.preventDefault(); void addExternalImage(f); }
+  });
+  stage.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('drop'); });
+  stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
+  stage.addEventListener('drop', e => {
+    e.preventDefault();
+    stage.classList.remove('drop');
+    const f = [...(e.dataTransfer?.files ?? [])].find(x => x.type.startsWith('image/'));
+    if (f) void addExternalImage(f);
+  });
+
+  // ------------------------------------------------------------------ video
+  async function toggleRecording() {
+    if (recorder.active) { recorder.stop(); return; }
+    await flush();
+    const id = newNoteId();
+    try {
+      await recorder.start(async blob => {
+        $('#recbar').classList.remove('show');
+        clearInterval(recTimer);
+        const d = newDoc(id);
+        d.kind = 'video';
+        d.video = 'video.webm';
+        d.title = d.title.replace('Snap', 'Recording');
+        await p.writeNoteFile(id, 'video.webm', new Uint8Array(await blob.arrayBuffer()));
+        const poster = await posterFrame(blob);
+        if (poster) { d.crop = { x: 0, y: 0, w: poster.width, h: poster.height }; await p.writeNoteFile(id, 'thumb.jpg', await canvasBytes(poster, 'image/jpeg', 0.8)); }
+        assets.clear();
+        doc = d;
+        editor.setDoc(d);
+        dirty = true;
+        await flush();
+        showVideo();
+        p.win.show();
+        toast('Recording saved');
+      });
+    } catch {
+      return; // user cancelled the picker
+    }
+    $('#recbar').classList.add('show');
+    const tick = () => {
+      const s = Math.floor((Date.now() - recorder.started) / 1000);
+      $('#rec-time').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    };
+    tick();
+    const recTimer = window.setInterval(tick, 500);
+    p.win.minimize();
+  }
+
+  async function showVideo() {
+    const host = $('#video-view');
+    if (doc.kind !== 'video' || !doc.video) { host.innerHTML = ''; return; }
+    const url = await p.fileUrl(doc.id, doc.video, Date.now());
+    host.innerHTML = `<video controls src="${url}"></video>`;
+  }
+
+  // ------------------------------------------------------------------ copy & export
+  async function copyImage(original = false) {
+    if (doc.kind === 'video') { toast('Use Save As for recordings'); return; }
+    if (editor.isEmpty()) { toast('Nothing to copy yet'); return; }
+    editor.finishTextEdit();
+    await assets.whenLoaded(doc);
+    const area = original ? imageBounds(doc)! : doc.crop;
+    const c = renderToCanvas(doc, assets, { annotations: !original, area });
+    try {
+      await p.copyImage(c);
+      flashCopy();
+      toast(original ? 'Original screenshot copied' : 'Image copied');
+    } catch (e) { toast(`Copy failed: ${e}`, 'err'); }
+  }
+
+  async function copyText() {
+    editor.finishTextEdit();
+    const ms = markersInOrder(doc).filter(m => m.text.trim());
+    if (!ms.length) { toast('Add numbered markers (N) with text first'); return; }
+    const text = ms.map((m, i) => `${i + 1}. ${m.text.trim().replace(/\n/g, '\n   ')}`).join('\n');
+    const html = `<ol>${ms.map(m => `<li>${esc(m.text.trim()).replace(/\n/g, '<br>')}</li>`).join('')}</ol>`;
+    try {
+      await p.copyText(text, html);
+      flashCopy();
+      toast(`${ms.length} note${ms.length > 1 ? 's' : ''} copied as a numbered list`);
+    } catch (e) { toast(`Copy failed: ${e}`, 'err'); }
+  }
+
+  function flashCopy() {
+    const b = $('#btn-copy');
+    b.classList.add('done');
+    setTimeout(() => b.classList.remove('done'), 900);
+  }
+
+  async function saveAs() {
+    if (editor.isEmpty() && doc.kind === 'image') return;
+    const base = doc.title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'SnapNote';
+    if (doc.kind === 'video') {
+      const ok = await p.saveAs(`${base}.webm`, 'video', async () => {
+        const r = await fetch(await p.fileUrl(doc.id, doc.video!));
+        return new Uint8Array(await r.arrayBuffer());
+      });
+      if (ok) toast('Saved');
+      return;
+    }
+    editor.finishTextEdit();
+    await assets.whenLoaded(doc);
+    const ok = await p.saveAs(`${base}.png`, 'image', async ext => {
+      const jpg = ext === 'jpg' || ext === 'jpeg';
+      const c = renderToCanvas(doc, assets);
+      return canvasBytes(c, jpg ? 'image/jpeg' : 'image/png', 0.92);
+    });
+    if (ok) toast('Saved');
+  }
+
+  // ------------------------------------------------------------------ marker popover
+  const pop = $('#marker-pop');
+  const popInput = $<HTMLTextAreaElement>('#marker-pop textarea');
+  let popId = '';
+  function openMarkerPopover(m: MarkerShape, sp: { x: number; y: number }) {
+    popId = m.id;
+    const n = markersInOrder(doc).findIndex(x => x.id === m.id) + 1;
+    $('#marker-pop .lnum').textContent = String(n);
+    ($('#marker-pop .lnum') as HTMLElement).style.background = m.color;
+    popInput.value = m.text;
+    const r = stage.getBoundingClientRect();
+    const x = Math.min(Math.max(8, sp.x - 20), r.width - 300);
+    const y = sp.y + m.size * editor.view.zoom * 0.5 + 10;
+    pop.style.left = `${x}px`;
+    pop.style.top = `${y > r.height - 90 ? sp.y - m.size * editor.view.zoom * 0.5 - 70 : y}px`;
+    pop.classList.add('show');
+    requestAnimationFrame(() => { popInput.focus(); popInput.select(); });
+  }
+  function closeMarkerPopover() {
+    if (!popId) return;
+    popId = '';
+    pop.classList.remove('show');
+    editor.commit();
+    editor.canvas.focus();
+  }
+  popInput.addEventListener('input', () => { if (popId) editor.patchShape(popId, { text: popInput.value }, false); refreshPanels(); });
+  popInput.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMarkerPopover(); }
+  });
+  popInput.addEventListener('blur', () => closeMarkerPopover());
+
+  // ------------------------------------------------------------------ chrome wiring
+  $('#rail-tools').addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest('[data-tool]') as HTMLElement | null;
+    if (b) { editor.setTool(b.dataset.tool as Tool); editor.canvas.focus(); }
+  });
+  $('#btn-capture').addEventListener('click', () => void capture(false));
+  $('#btn-append').addEventListener('click', () => void capture(true));
+  $('#btn-video').addEventListener('click', () => void toggleRecording());
+  $('#rec-stop').addEventListener('click', () => recorder.stop());
+  $('#btn-undo').addEventListener('click', () => editor.undo());
+  $('#btn-redo').addEventListener('click', () => editor.redo());
+  $('#btn-copy').addEventListener('click', () => void copyImage());
+  $('#btn-gallery').addEventListener('click', () => showGallery(!document.body.classList.contains('show-gallery')));
+  $('#btn-cloud').addEventListener('click', () => void openSettings());
+  $('#btn-settings').addEventListener('click', () => void openSettings());
+  $('#btn-layers').addEventListener('click', () => togglePin(side, 'side'));
+  $('#empty-capture').addEventListener('click', () => void capture(false));
+  $('#zoom-in').addEventListener('click', () => editor.setZoom(editor.view.zoom * 1.25));
+  $('#zoom-out').addEventListener('click', () => editor.setZoom(editor.view.zoom / 1.25));
+  $('#zoom-val').addEventListener('click', () => editor.fit());
+  $('#strip-prev').addEventListener('click', () => strip.page(-1));
+  $('#strip-next').addEventListener('click', () => strip.page(1));
+  $('#copy-text').addEventListener('click', () => void copyText());
+  $$('.pin').forEach(b => b.addEventListener('click', () => togglePin(b.closest('.autohide') as HTMLElement, b.dataset.pin!)));
+  const stripSearch = $<HTMLInputElement>('#strip-search');
+  stripSearch.addEventListener('input', () => { stripQuery = stripSearch.value.trim(); strip.scrollToStart(); refreshLists(); });
+  stripSearch.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && stripQuery) { showGallery(true); }
+    if (e.key === 'Escape') { stripSearch.value = ''; stripQuery = ''; refreshLists(); stripSearch.blur(); }
+  });
+
+  const title = $<HTMLInputElement>('#doc-title');
+  title.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter' || e.key === 'Escape') title.blur(); });
+  title.addEventListener('change', () => {
+    if (editor.isEmpty() && doc.kind === 'image') return;
+    doc.title = title.value.trim() || doc.title;
+    editor.commit();
+  });
+
+  // capture menu
+  const capMenu = $('#capture-menu');
+  const renderCapMenu = () => {
+    capMenu.innerHTML = `<div class="menu-label">Mode</div>${MODES.map(m => `<button class="menu-item${m.id === captureMode ? ' on' : ''}" data-mode="${m.id}">${icon(m.icon, 16)}<span>${m.label}</span>${m.id === captureMode ? icon('check', 14) : ''}</button>`).join('')}
+      <div class="menu-sep"></div><div class="menu-label">Delay</div>
+      <div class="seg wide">${[0, 3, 5, 10].map(s => `<button class="${s === delay ? 'on' : ''}" data-delay="${s}">${s ? `${s}s` : 'None'}</button>`).join('')}</div>`;
+  };
+  $('#btn-capture-menu').addEventListener('click', e => { renderCapMenu(); popup(capMenu, e.currentTarget as HTMLElement); });
+  capMenu.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest('button') as HTMLElement | null;
+    if (!b) return;
+    if (b.dataset.mode) { captureMode = b.dataset.mode as CaptureMode; store('mode', captureMode); capMenu.classList.remove('open'); void capture(false); }
+    if (b.dataset.delay) { delay = Number(b.dataset.delay); store('delay', delay); renderCapMenu(); }
+  });
+
+  // copy menu
+  const copyMenu = $('#copy-menu');
+  $('#btn-copy-menu').addEventListener('click', e => popup(copyMenu, e.currentTarget as HTMLElement));
+  copyMenu.addEventListener('click', e => {
+    const a = ((e.target as HTMLElement).closest('[data-act]') as HTMLElement | null)?.dataset.act;
+    copyMenu.classList.remove('open');
+    if (a === 'image') void copyImage();
+    if (a === 'text') void copyText();
+    if (a === 'original') void copyImage(true);
+    if (a === 'save') void saveAs();
+  });
+
+  // window controls
+  $('#win-min').addEventListener('click', () => p.win.minimize());
+  $('#win-max').addEventListener('click', () => p.win.toggleMaximize());
+  $('#win-close').addEventListener('click', () => { void flush(); p.win.close(); });
+  $('.topbar').addEventListener('dblclick', e => { if ((e.target as HTMLElement).hasAttribute('data-tauri-drag-region')) p.win.toggleMaximize(); });
+  window.addEventListener('blur', () => void flush());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) void flush(); });
+
+  // ------------------------------------------------------------------ auto-hide panels
+  const pins = load<Record<string, boolean>>('pins', { side: false, history: false });
+  function applyPins() {
+    side.classList.toggle('pinned', !!pins.side);
+    historyPanel.classList.toggle('pinned', !!pins.history);
+    $('#btn-layers').classList.toggle('on', !!pins.side);
+    $$('.pin').forEach(b => b.classList.toggle('on', !!pins[b.dataset.pin!]));
+  }
+  function togglePin(panel: HTMLElement, key: string) {
+    pins[key] = !pins[key];
+    store('pins', pins);
+    panel.classList.remove('reveal');
+    applyPins();
+  }
+  applyPins();
+  for (const [panel, edge] of [[side, 'right'], [historyPanel, 'bottom']] as const) {
+    let t = 0;
+    const show = () => { clearTimeout(t); panel.classList.add('reveal'); };
+    const hide = () => {
+      clearTimeout(t);
+      t = window.setTimeout(() => {
+        if (panel.contains(document.activeElement) || panel.matches(':hover')) return;
+        panel.classList.remove('reveal');
+      }, 380);
+    };
+    document.addEventListener('mousemove', e => {
+      if (panel.classList.contains('pinned') || document.body.classList.contains('show-gallery')) return;
+      const r = stage.getBoundingClientRect();
+      const near = edge === 'right'
+        ? e.clientX >= r.right - 18 && e.clientY > r.top && e.clientY < r.bottom
+        : e.clientY >= window.innerHeight - 18;
+      if (near) show();
+    });
+    panel.addEventListener('mouseenter', show);
+    panel.addEventListener('mouseleave', hide);
+    panel.addEventListener('focusout', hide);
+  }
+
+  function showGallery(on: boolean) {
+    document.body.classList.toggle('show-gallery', on);
+    $('#btn-gallery').classList.toggle('on', on);
+    if (on) { gallery.set(entries); requestAnimationFrame(() => gallery.focusSearch()); }
+    else editor.canvas.focus();
+  }
+
+  // ------------------------------------------------------------------ settings
+  async function openSettings() {
+    info = await p.libraryInfo();
+    const s = info.settings;
+    const m = $('#settings');
+    const cloudBtns = info.cloud.map(c => `<button class="cloud-opt${info.dir.startsWith(c.path) ? ' on' : ''}" data-path="${esc(c.path)}">${icon('cloud', 18)}<span><b>${esc(c.name)}</b><small>${esc(c.path)}</small></span></button>`).join('');
+    m.innerHTML = `<div class="modal" role="dialog" aria-label="Settings">
+      <header><h2>Settings</h2><button class="icon-btn" data-act="close">${icon('close')}</button></header>
+      <section>
+        <h3>Library & cloud sync</h3>
+        <p class="muted">SnapNote stores every snap as files in one folder. Put that folder inside Google Drive, Dropbox or OneDrive and your history syncs across devices – no extra sign-in.</p>
+        <div class="path">${icon('folder', 16)}<code>${esc(info.dir)}</code></div>
+        ${p.native ? `<div class="cloud-list">${cloudBtns || '<p class="muted small">No Google Drive, Dropbox or OneDrive folder found on this computer. Install the desktop app of your cloud drive, or pick any folder.</p>'}</div>
+        <div class="row"><button class="pill-btn" data-act="pick">${icon('folder', 16)} Choose folder…</button>
+          <button class="pill-btn" data-act="default">Use default</button>
+          <label class="check"><input type="checkbox" id="migrate" checked> Copy existing snaps to the new folder</label></div>` : ''}
+      </section>
+      ${p.native ? `<section>
+        <h3>Capture</h3>
+        <div class="field"><span>Global shortcut</span><input id="hotkey" value="${esc(s.hotkey)}" placeholder="Press keys…" readonly><small class="muted">Click, then press a combination. Works while SnapNote runs in the tray.</small></div>
+        <label class="check"><input type="checkbox" id="autocopy" ${s.autoCopy ? 'checked' : ''}> Copy new captures to the clipboard automatically</label>
+        <label class="check"><input type="checkbox" id="tray" ${s.closeToTray ? 'checked' : ''}> Keep running in the tray when the window is closed</label>
+      </section>` : ''}
+      <section>
+        <h3>Keyboard shortcuts</h3>
+        <div class="keys">${shortcutTable()}</div>
+      </section>
+    </div>`;
+    m.classList.add('open');
+    const close = () => m.classList.remove('open');
+    m.onclick = async e => {
+      if (e.target === m) return close();
+      const b = (e.target as HTMLElement).closest('[data-act],[data-path]') as HTMLElement | null;
+      if (!b) return;
+      const migrate = ($('#migrate') as HTMLInputElement | null)?.checked ?? true;
+      const switchTo = async (path: string) => {
+        await flush();
+        try {
+          entries = await p.setLibraryDir(path, migrate);
+          info = await p.libraryInfo();
+          refreshLists();
+          setSync('saved');
+          toast('Library folder updated');
+          void openSettings();
+        } catch (err) { toast(String(err), 'err'); }
+      };
+      if (b.dataset.act === 'close') close();
+      else if (b.dataset.path) await switchTo(b.dataset.path);
+      else if (b.dataset.act === 'pick') { const f = await p.pickFolder(); if (f) await switchTo(f); }
+      else if (b.dataset.act === 'default') await switchTo(info.defaultDir);
+    };
+    m.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const save = async () => {
+      const next = {
+        ...s,
+        hotkey: ($('#hotkey') as HTMLInputElement).value,
+        autoCopy: ($('#autocopy') as HTMLInputElement).checked,
+        closeToTray: ($('#tray') as HTMLInputElement).checked,
+      };
+      try { await p.setSettings(next); info.settings = next; toast('Settings saved'); } catch (err) { toast(String(err), 'err'); }
+    };
+    if (p.native) {
+      const hk = $('#hotkey') as HTMLInputElement;
+      hk.addEventListener('keydown', e => {
+        e.preventDefault(); e.stopPropagation();
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+        if (e.key === 'Backspace' || e.key === 'Delete') { hk.value = ''; void save(); return; }
+        const parts = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super'].filter(Boolean) as string[];
+        const key = e.code.startsWith('Key') ? e.code.slice(3) : e.code.startsWith('Digit') ? e.code.slice(5) : e.code;
+        hk.value = [...parts, key].join('+');
+        void save();
+      });
+      $('#autocopy').addEventListener('change', () => void save());
+      $('#tray').addEventListener('change', () => void save());
+    }
+    ($('.modal [data-act=close]') as HTMLElement).focus();
+  }
+
+  function setSync(state: 'saved' | 'error') {
+    const c = info.cloud.find(c => info.dir.startsWith(c.path));
+    $('#cloud-name').textContent = c ? c.name : p.native ? 'Local folder' : 'Browser';
+    $('#cloud-state').textContent = state === 'error' ? 'Save failed' : c ? 'Synced folder' : 'Not synced';
+    $('#btn-cloud').classList.toggle('err', state === 'error');
+  }
+
+  // ------------------------------------------------------------------ keyboard
+  window.addEventListener('keydown', e => {
+    const t = e.target as HTMLElement;
+    if (t.closest('input,textarea,select') || editor.isEditingText) return;
+    if ($('#settings').classList.contains('open')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = e.key.toLowerCase();
+    if (document.body.classList.contains('show-gallery')) {
+      if (e.key === 'Escape') showGallery(false);
+      if (mod && k === 'f') { e.preventDefault(); gallery.focusSearch(); }
+      return;
+    }
+    if (e.key === ' ' && !e.repeat) { editor.setSpace(true); e.preventDefault(); return; }
+    if (mod) {
+      const handled = true;
+      if (k === 'z' && !e.shiftKey) editor.undo();
+      else if ((k === 'z' && e.shiftKey) || k === 'y') editor.redo();
+      else if (k === 'c' && e.shiftKey) void copyText();
+      else if (k === 'c' && e.altKey) void copyImage(true);
+      else if (k === 'c') void copyImage();
+      else if (k === 's') void saveAs();
+      else if (k === 'n' && e.shiftKey) void capture(true);
+      else if (k === 'n') void capture(false);
+      else if (k === 'j' || k === 'd') editor.duplicateSelected();
+      else if (k === 'a') editor.selectAll();
+      else if (k === 'h') showGallery(true);
+      else if (k === 'f') { showGallery(true); }
+      else if (k === '0') editor.fit();
+      else if (k === '1') editor.setZoom(1);
+      else if (k === '=' || k === '+') editor.setZoom(editor.view.zoom * 1.25);
+      else if (k === '-') editor.setZoom(editor.view.zoom / 1.25);
+      else if (e.code === 'BracketRight') editor.reorder(e.shiftKey ? 'top' : 'up');
+      else if (e.code === 'BracketLeft') editor.reorder(e.shiftKey ? 'bottom' : 'down');
+      else if (k === 'v') return; // paste handled by paste event
+      else return;
+      if (handled) e.preventDefault();
+      return;
+    }
+    if (e.altKey) return;
+    if (e.code === 'BracketRight') { editor.stepSize(1, e.shiftKey); return; }
+    if (e.code === 'BracketLeft') { editor.stepSize(-1, e.shiftKey); return; }
+    if (/^Digit[0-9]$/.test(e.code)) {
+      const n = Number(e.code.slice(5));
+      editor.setOpacity(n === 0 ? 1 : n / 10);
+      toast(`Opacity ${n === 0 ? 100 : n * 10}%`);
+      return;
+    }
+    switch (e.key) {
+      case 'Escape':
+        if (editor.tool === 'crop') editor.setTool('select');
+        else if (editor.selection.size) editor.select([]);
+        else editor.setTool('select');
+        return;
+      case 'Delete': case 'Backspace': editor.deleteSelected(); e.preventDefault(); return;
+      case 'Enter':
+        if (editor.tool === 'crop') { editor.setTool('select'); return; }
+        { const s = editor.selected()[0]; if (s?.type === 'text') editor.startTextEdit(s); else if (s?.type === 'marker') openMarkerPopover(s, editor.toScreen(s)); }
+        return;
+      case 'Tab': e.preventDefault(); document.body.classList.toggle('zen'); return;
+      case 'ArrowLeft': editor.nudge(e.shiftKey ? -10 : -1, 0); e.preventDefault(); return;
+      case 'ArrowRight': editor.nudge(e.shiftKey ? 10 : 1, 0); e.preventDefault(); return;
+      case 'ArrowUp': editor.nudge(0, e.shiftKey ? -10 : -1); e.preventDefault(); return;
+      case 'ArrowDown': editor.nudge(0, e.shiftKey ? 10 : 1); e.preventDefault(); return;
+    }
+    const tool = TOOLS.find(x => x.key.toLowerCase() === k);
+    if (tool && !e.repeat) editor.setTool(tool.id);
+    else if (k === 'u') editor.setTool('rect');
+    else if (k === 'm') editor.setTool('rect');
+    else if (k === 'o') editor.setTool('ellipse');
+  });
+  window.addEventListener('keyup', e => { if (e.key === ' ') editor.setSpace(false); });
+  window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => editor.readColors());
+
+  // ------------------------------------------------------------------ boot
+  refreshLists();
+  refreshPanels();
+  refreshChrome();
+  refreshTools();
+  setSync('saved');
+  editor.onView();
+  // Open the latest snap so the app never starts blank if there is history.
+  if (entries[0]) await openNote(entries[0].id);
+  requestAnimationFrame(() => p.win.show());
+  if (!p.native) (window as any).__snapnote = { editor, platform: p, capture, copyText, openNote, get doc() { return doc; } };
+}
+
+function hintFor(t: Tool): string {
+  const m = `<kbd>${MOD}</kbd>`;
+  const common = `<kbd>[</kbd> <kbd>]</kbd> size · <kbd>1</kbd>–<kbd>0</kbd> opacity · <kbd>Space</kbd> pan · <kbd>Tab</kbd> focus mode`;
+  const map: Partial<Record<Tool, string>> = {
+    select: `Drag to move · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>]</kbd> bring forward`,
+    crop: 'Drag the edges or draw a new area · <kbd>Enter</kbd> apply · <kbd>Esc</kbd> done',
+    arrow: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
+    line: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
+    rect: `Drag to draw · <kbd>Shift</kbd> square · <kbd>Alt</kbd> from centre · ${common}`,
+    ellipse: `Drag to draw · <kbd>Shift</kbd> circle · <kbd>Alt</kbd> from centre · ${common}`,
+    brush: `Draw freehand · <kbd>Shift</kbd> straight line · ${common}`,
+    highlight: `Draw over text · <kbd>Shift</kbd> straight line · ${common}`,
+    text: `Click to type · <kbd>${MOD}</kbd><kbd>Enter</kbd> finish · ${common}`,
+    marker: `Click to drop the next number, then type the note · <kbd>Enter</kbd> done · ${common}`,
+    blur: `Drag over sensitive info · <kbd>[</kbd> <kbd>]</kbd> strength`,
+  };
+  return map[t] ?? '';
+}
+
+function shortcutTable(): string {
+  const rows: [string, string][] = [
+    [`${MOD}+N`, 'New capture'], [`${MOD}+Shift+N`, 'Capture & append'],
+    [`${MOD}+C`, 'Copy image'], [`${MOD}+Shift+C`, 'Copy annotation text'], [`${MOD}+Alt+C`, 'Copy original'],
+    [`${MOD}+S`, 'Save as'], [`${MOD}+V`, 'Paste image'], [`${MOD}+Z / ${MOD}+Shift+Z`, 'Undo / redo'],
+    ...TOOLS.map(t => [t.key, t.label] as [string, string]),
+    ['[ / ]', 'Size − / + (Shift: bigger steps)'], ['1 … 9, 0', 'Opacity 10% … 100%'],
+    [`${MOD}+J`, 'Duplicate layer'], [`${MOD}+] / [`, 'Bring forward / send backward'],
+    ['Space + drag', 'Pan'], [`${MOD}+wheel`, 'Zoom'], [`${MOD}+0 / ${MOD}+1`, 'Fit / 100%'],
+    ['Tab', 'Focus mode (hide chrome)'], [`${MOD}+H`, 'History'],
+  ];
+  return rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('');
+}
+
+function shell(p: Platform): string {
+  const tb = (id: string, ic: string, label: string, tip: string, cls = '') =>
+    `<button class="tb ${cls}" id="${id}" title="${tip}">${icon(ic, 20)}<span>${label}</span></button>`;
+  return `
+  <div class="app">
+    <header class="topbar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region><span class="logo">${icon('marker', 18)}</span><b>SnapNote</b></div>
+      <div class="group">
+        <div class="split cap">
+          ${tb('btn-capture', 'camera', 'Capture', `New capture (${MOD}+N)`, 'accent')}
+          <button class="tb caret" id="btn-capture-menu" title="Capture mode & delay">${icon('chevronDown', 14)}</button>
+        </div>
+        ${tb('btn-video', 'video', 'Record', 'Record the screen')}
+        ${tb('btn-append', 'append', 'Append', `Capture and append to this SnapNote (${MOD}+Shift+N)`)}
+      </div>
+      <div class="group compact">
+        <button class="tb icon-only" id="btn-undo" title="Undo (${MOD}+Z)">${icon('undo', 18)}</button>
+        <button class="tb icon-only" id="btn-redo" title="Redo (${MOD}+Shift+Z)">${icon('redo', 18)}</button>
+      </div>
+      <div class="title-wrap" data-tauri-drag-region><input id="doc-title" spellcheck="false" placeholder="" aria-label="Snap title"></div>
+      <div class="group">
+        <button class="tb sync" id="btn-cloud" title="Library & cloud sync">${icon('cloud', 20)}<span class="stack"><b id="cloud-name">Local</b><small id="cloud-state"></small></span></button>
+        ${tb('btn-gallery', 'gallery', 'History', `All snaps (${MOD}+H)`)}
+        <button class="tb icon-only" id="btn-layers" title="Pin layers panel">${icon('layers', 18)}</button>
+      </div>
+      <div class="split quick">
+        <button class="primary" id="btn-copy" title="Copy image with annotations (${MOD}+C)">${icon('copy', 16)}<span>Quick Copy</span></button>
+        <button class="primary caret" id="btn-copy-menu" title="More copy options">${icon('chevronDown', 14)}</button>
+      </div>
+      ${p.native ? `<div class="winctl">
+        <button id="win-min" title="Minimize">${icon('min', 16)}</button>
+        <button id="win-max" title="Maximize">${icon('max', 14)}</button>
+        <button id="win-close" class="close" title="Close">${icon('close', 16)}</button>
+      </div>` : '<div class="winctl"><button id="win-min" hidden></button><button id="win-max" hidden></button><button id="win-close" hidden></button></div>'}
+    </header>
+
+    <div class="body">
+      <nav class="rail" aria-label="Tools">
+        <div id="rail-tools">
+          ${TOOL_GROUPS.map(g => `<div class="rail-group">${g.map(id => { const t = TOOLS.find(x => x.id === id)!; return `<button data-tool="${t.id}" title="${t.label} (${t.key})" aria-label="${t.label}">${icon(t.icon, 20)}<kbd>${t.key}</kbd></button>`; }).join('')}</div>`).join('')}
+        </div>
+        <div class="rail-spacer"></div>
+        <button id="btn-settings" title="Settings">${icon('settings', 20)}</button>
+      </nav>
+
+      <main class="stage" id="stage">
+        <div id="canvas-host"></div>
+        <div id="video-view"></div>
+        <div class="ctxbar" id="ctxbar"></div>
+        <div class="empty">
+          <div class="empty-card">
+            <div class="empty-icon">${icon('camera', 30)}</div>
+            <h1>Capture something</h1>
+            <p>Snip an area, a window or the whole screen – then mark it up and copy it anywhere.</p>
+            <button class="primary big" id="empty-capture">${icon('camera', 18)} New capture <kbd>${MOD}+N</kbd></button>
+            <p class="muted small">${p.native ? 'Global shortcut works from anywhere. ' : ''}You can also paste (${MOD}+V) or drop an image here.</p>
+          </div>
+        </div>
+        <div class="hint" id="hint"></div>
+        <div class="zoom">
+          <button id="zoom-out" title="Zoom out (${MOD}+−)">${icon('minus', 16)}</button>
+          <button id="zoom-val" title="Fit (${MOD}+0)">100%</button>
+          <button id="zoom-in" title="Zoom in (${MOD}++)">${icon('plus', 16)}</button>
+        </div>
+        <div class="marker-pop" id="marker-pop"><span class="lnum">1</span><textarea rows="1" placeholder="What should change here?"></textarea><kbd>Enter</kbd></div>
+        <div class="edge-hint right"></div>
+      </main>
+
+      <aside class="side autohide" id="side">
+        <section class="card layers-card">
+          <header><h3>Layers</h3><button class="mini pin" data-pin="side" title="Pin panel">${icon('pin', 14)}</button></header>
+          <ul class="layer-list" id="layers"></ul>
+        </section>
+        <section class="card ann-card">
+          <header><h3>Annotations <span class="muted" id="ann-count"></span></h3></header>
+          <ol class="ann-list" id="annotations"></ol>
+          <button class="primary full" id="copy-text">${icon('copyText', 16)} Copy Text</button>
+        </section>
+      </aside>
+    </div>
+
+    <footer class="history autohide" id="history">
+      <header>
+        <h3>${icon('gallery', 15)} Snap History <span class="muted" id="history-count"></span></h3>
+        <div class="search small">${icon('search', 14)}<input id="strip-search" type="search" placeholder="Search snaps…" aria-label="Search snap history"></div>
+        <button class="mini pin" data-pin="history" title="Pin history">${icon('pin', 14)}</button>
+      </header>
+      <div class="strip-wrap">
+        <button class="mini nav" id="strip-prev">${icon('chevronLeft', 16)}</button>
+        <div class="strip" id="strip"><div class="strip-inner"></div></div>
+        <button class="mini nav" id="strip-next">${icon('chevronRight', 16)}</button>
+      </div>
+    </footer>
+    <div class="edge-hint bottom"></div>
+
+    <div id="gallery-host"></div>
+  </div>
+
+  <div class="menu" id="capture-menu"></div>
+  <div class="menu" id="copy-menu">
+    <button class="menu-item" data-act="image">${icon('copy', 16)}<span>Copy image</span><kbd>${MOD}+C</kbd></button>
+    <button class="menu-item" data-act="text">${icon('copyText', 16)}<span>Copy annotation text</span><kbd>${MOD}+⇧+C</kbd></button>
+    <button class="menu-item" data-act="original">${icon('image', 16)}<span>Copy original</span><kbd>${MOD}+Alt+C</kbd></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" data-act="save">${icon('save', 16)}<span>Save as…</span><kbd>${MOD}+S</kbd></button>
+  </div>
+  <div class="recbar" id="recbar"><span class="dot"></span><span id="rec-time">00:00</span><button id="rec-stop">${icon('stop', 14)} Stop</button></div>
+  <div class="overlay-modal" id="settings"></div>`;
+}
+
+export { h };

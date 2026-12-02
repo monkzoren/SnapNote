@@ -1,0 +1,237 @@
+import type { Editor, ToolStyle } from '../editor/editor';
+import { styleOf, layerName } from '../editor/editor';
+import { markersInOrder, markerNumber, type Shape, type Tool } from '../editor/doc';
+import { icon } from './icons';
+import { esc } from './dom';
+
+export const SWATCHES = ['#ef4444', '#f97316', '#facc15', '#22c55e', '#3b82f6', '#7c5cff', '#ec4899', '#ffffff', '#1c1d24'];
+
+const TYPE_ICON: Record<Shape['type'], string> = {
+  image: 'image', rect: 'rect', ellipse: 'ellipse', blur: 'blur', brush: 'brush',
+  highlight: 'highlight', text: 'text', marker: 'marker', line: 'line', arrow: 'arrow',
+};
+
+// ---------------------------------------------------------------- Layers
+export function renderLayers(list: HTMLElement, ed: Editor) {
+  const shapes = [...ed.doc.shapes].reverse(); // top first
+  list.innerHTML = shapes.map(s => {
+    const sel = ed.selection.has(s.id);
+    const swatch = s.type === 'marker'
+      ? `<span class="lnum" style="background:${s.color}">${markerNumber(ed.doc, s)}</span>`
+      : `<span class="licon"${'color' in s ? ` style="color:${s.color}"` : ''}>${icon(TYPE_ICON[s.type], 16)}</span>`;
+    return `<li class="layer${sel ? ' sel' : ''}${s.visible ? '' : ' hidden'}" data-id="${s.id}" draggable="true">
+      ${swatch}<span class="lname" title="Double-click to rename">${esc(layerName(s, ed.doc))}</span>
+      <button class="mini${s.visible ? '' : ' off'}" data-act="vis" title="${s.visible ? 'Hide' : 'Show'}">${icon(s.visible ? 'eye' : 'eyeOff', 15)}</button>
+      <button class="mini${s.locked ? ' on' : ' off'}" data-act="lock" title="${s.locked ? 'Unlock' : 'Lock'}">${icon(s.locked ? 'lock' : 'unlock', 15)}</button>
+    </li>`;
+  }).join('') || '<li class="empty">No layers yet</li>';
+}
+
+export function bindLayers(list: HTMLElement, ed: Editor) {
+  list.addEventListener('click', e => {
+    const t = e.target as HTMLElement;
+    const li = t.closest('.layer') as HTMLElement | null;
+    if (!li) return;
+    const id = li.dataset.id!;
+    const s = ed.find(id);
+    if (!s) return;
+    const act = (t.closest('[data-act]') as HTMLElement | null)?.dataset.act;
+    if (act === 'vis') { ed.patchShape(id, { visible: !s.visible }); return; }
+    if (act === 'lock') { ed.patchShape(id, { locked: !s.locked }); if (!s.locked) ed.selection.delete(id); return; }
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      ed.selection.has(id) ? ed.selection.delete(id) : ed.selection.add(id);
+      ed.select([], true);
+    } else ed.select([id]);
+  });
+  list.addEventListener('dblclick', e => {
+    const name = (e.target as HTMLElement).closest('.lname') as HTMLElement | null;
+    const li = name?.closest('.layer') as HTMLElement | null;
+    if (!name || !li) return;
+    const s = ed.find(li.dataset.id!);
+    if (!s) return;
+    const input = document.createElement('input');
+    input.className = 'rename';
+    input.value = layerName(s, ed.doc);
+    name.replaceWith(input);
+    input.focus(); input.select();
+    const done = (save: boolean) => {
+      if (save) ed.patchShape(s.id, { name: input.value.trim() });
+      else ed.onChange();
+    };
+    input.addEventListener('keydown', ev => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') done(true);
+      if (ev.key === 'Escape') done(false);
+    });
+    input.addEventListener('blur', () => done(true), { once: true });
+  });
+  // drag to reorder
+  let dragId = '';
+  list.addEventListener('dragstart', e => {
+    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
+    if (!li) return;
+    dragId = li.dataset.id!;
+    e.dataTransfer!.effectAllowed = 'move';
+    li.classList.add('dragging');
+  });
+  list.addEventListener('dragover', e => {
+    if (!dragId) return;
+    e.preventDefault();
+    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
+    list.querySelectorAll('.drop-above,.drop-below').forEach(x => x.classList.remove('drop-above', 'drop-below'));
+    if (!li) return;
+    const r = li.getBoundingClientRect();
+    li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-above' : 'drop-below');
+  });
+  list.addEventListener('drop', e => {
+    e.preventDefault();
+    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
+    if (!li || !dragId) return;
+    const above = li.classList.contains('drop-above');
+    const targetIdx = ed.doc.shapes.findIndex(s => s.id === li.dataset.id);
+    // list is reversed: "above" in the list = higher z-index
+    ed.moveLayer(dragId, above ? targetIdx + 1 : targetIdx);
+    dragId = '';
+  });
+  list.addEventListener('dragend', () => {
+    dragId = '';
+    list.querySelectorAll('.dragging,.drop-above,.drop-below').forEach(x => x.classList.remove('dragging', 'drop-above', 'drop-below'));
+  });
+}
+
+// ---------------------------------------------------------------- Annotations list
+export function renderAnnotations(list: HTMLElement, ed: Editor) {
+  const ms = markersInOrder(ed.doc);
+  list.innerHTML = ms.map((m, i) => `
+    <li data-id="${m.id}" class="${ed.selection.has(m.id) ? 'sel' : ''}" draggable="true">
+      <span class="lnum" style="background:${m.color}">${i + 1}</span>
+      <textarea rows="1" placeholder="Describe feedback point…" spellcheck="true">${esc(m.text)}</textarea>
+    </li>`).join('') || `<li class="empty">Use the numbered marker <kbd>N</kbd> to add feedback points. Their text is copied as a numbered list.</li>`;
+  list.querySelectorAll('textarea').forEach(autoGrow);
+}
+
+function autoGrow(t: HTMLTextAreaElement) {
+  t.style.height = 'auto';
+  t.style.height = `${t.scrollHeight}px`;
+}
+
+export function bindAnnotations(list: HTMLElement, ed: Editor) {
+  list.addEventListener('input', e => {
+    const t = e.target as HTMLTextAreaElement;
+    const id = (t.closest('li') as HTMLElement).dataset.id!;
+    autoGrow(t);
+    ed.patchShape(id, { text: t.value }, false);
+  });
+  list.addEventListener('change', () => ed.commit());
+  list.addEventListener('focusin', e => {
+    const li = (e.target as HTMLElement).closest('li') as HTMLElement | null;
+    if (li?.dataset.id) { ed.selection.clear(); ed.selection.add(li.dataset.id); ed.requestRender(); }
+  });
+  list.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); (e.target as HTMLElement).blur(); }
+  });
+  let dragId = '';
+  list.addEventListener('dragstart', e => {
+    if ((e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); return; }
+    dragId = ((e.target as HTMLElement).closest('li') as HTMLElement).dataset.id!;
+  });
+  list.addEventListener('dragover', e => { if (dragId) e.preventDefault(); });
+  list.addEventListener('drop', e => {
+    e.preventDefault();
+    const li = (e.target as HTMLElement).closest('li') as HTMLElement | null;
+    if (!li?.dataset.id || !dragId || li.dataset.id === dragId) return;
+    const ids = markersInOrder(ed.doc).map(m => m.id).filter(id => id !== dragId);
+    const r = li.getBoundingClientRect();
+    const at = ids.indexOf(li.dataset.id) + (e.clientY > r.top + r.height / 2 ? 1 : 0);
+    ids.splice(at, 0, dragId);
+    ed.setMarkerOrder(ids);
+    dragId = '';
+  });
+}
+
+// ---------------------------------------------------------------- Context bar (properties)
+const TOOL_PROPS: Record<Tool, ('color' | 'width' | 'fill' | 'size' | 'bg' | 'blur' | 'opacity')[]> = {
+  select: [], crop: [],
+  arrow: ['color', 'width', 'opacity'], line: ['color', 'width', 'opacity'],
+  rect: ['color', 'width', 'fill', 'opacity'], ellipse: ['color', 'width', 'fill', 'opacity'],
+  brush: ['color', 'width', 'opacity'], highlight: ['color', 'width', 'opacity'],
+  text: ['color', 'size', 'bg', 'opacity'], marker: ['color', 'size', 'opacity'],
+  blur: ['blur', 'opacity'],
+};
+
+export function renderContextBar(bar: HTMLElement, ed: Editor) {
+  const sel = ed.selected();
+  let props: (typeof TOOL_PROPS)[Tool];
+  let st: ToolStyle;
+  let title: string;
+  if (sel.length) {
+    const t = sel[0].type === 'image' ? 'select' : (sel[0].type as Tool);
+    props = sel[0].type === 'image' ? ['opacity'] : TOOL_PROPS[t];
+    st = styleOf(sel[0], ed.styles[t]);
+    title = sel.length > 1 ? `${sel.length} selected` : layerName(sel[0], ed.doc);
+  } else {
+    props = TOOL_PROPS[ed.tool];
+    st = ed.styles[ed.tool];
+    title = '';
+  }
+  if (ed.tool === 'crop') {
+    const c = ed.doc.crop;
+    bar.innerHTML = `<span class="ctx-title">Crop · ${c.w} × ${c.h}</span>
+      <button class="pill-btn" data-act="crop-reset">Reset</button>
+      <button class="pill-btn primary" data-act="crop-done">${icon('check', 16)} Done</button>`;
+    bar.classList.add('show');
+    return;
+  }
+  if (!props.length) { bar.classList.remove('show'); return; }
+  const sizeLabel = (ed.tool === 'text' || sel[0]?.type === 'text') ? 'Font' : 'Size';
+  const parts: string[] = [];
+  if (title) parts.push(`<span class="ctx-title">${esc(title)}</span>`);
+  if (props.includes('color')) {
+    parts.push(`<div class="swatches">${SWATCHES.map(c => `<button class="sw${c.toLowerCase() === st.color.toLowerCase() ? ' on' : ''}" data-color="${c}" style="--c:${c}" title="${c}"></button>`).join('')}
+      <label class="sw custom" title="Custom colour"><input type="color" value="${st.color}" data-act="color"></label></div>`);
+  }
+  if (props.includes('width')) parts.push(slider('width', 'Size', st.width, 1, 60, 'px', '[ ]'));
+  if (props.includes('size')) parts.push(slider('size', sizeLabel, st.size, 8, 120, 'px', '[ ]'));
+  if (props.includes('fill')) parts.push(`<button class="pill-btn${st.fill ? ' on' : ''}" data-act="fill">Fill</button>`);
+  if (props.includes('bg')) parts.push(`<button class="pill-btn${st.bg ? ' on' : ''}" data-act="bg">Background</button>`);
+  if (props.includes('blur')) {
+    parts.push(`<div class="seg"><button class="${st.blurMode === 'pixelate' ? 'on' : ''}" data-blur="pixelate">Pixelate</button><button class="${st.blurMode === 'blur' ? 'on' : ''}" data-blur="blur">Blur</button></div>`);
+    parts.push(slider('strength', 'Strength', st.strength, 2, 60, '', '[ ]'));
+  }
+  if (props.includes('opacity')) parts.push(slider('opacity', 'Opacity', Math.round(st.opacity * 100), 5, 100, '%', '1–0'));
+  bar.innerHTML = parts.join('<span class="vsep"></span>');
+  bar.classList.add('show');
+}
+
+function slider(key: string, label: string, v: number, min: number, max: number, unit: string, keys: string) {
+  return `<label class="slider" title="${label} (${keys})"><span>${label}</span><input type="range" min="${min}" max="${max}" step="1" value="${Math.round(v)}" data-key="${key}"><output>${Math.round(v)}${unit}</output></label>`;
+}
+
+export function bindContextBar(bar: HTMLElement, ed: Editor) {
+  bar.addEventListener('click', e => {
+    const t = e.target as HTMLElement;
+    const b = t.closest('button') as HTMLElement | null;
+    if (!b) return;
+    if (b.dataset.color) ed.applyStyle({ color: b.dataset.color });
+    else if (b.dataset.blur) ed.applyStyle({ blurMode: b.dataset.blur as ToolStyle['blurMode'] });
+    else if (b.dataset.act === 'fill') ed.applyStyle({ fill: !b.classList.contains('on') });
+    else if (b.dataset.act === 'bg') ed.applyStyle({ bg: !b.classList.contains('on') });
+    else if (b.dataset.act === 'crop-done') ed.setTool('select');
+    else if (b.dataset.act === 'crop-reset') ed.resetCrop();
+  });
+  bar.addEventListener('input', e => {
+    const t = e.target as HTMLInputElement;
+    if (t.dataset.act === 'color') { ed.applyStyle({ color: t.value }, false); return; }
+    const k = t.dataset.key;
+    if (!k) return;
+    const v = Number(t.value);
+    const out = t.nextElementSibling as HTMLOutputElement;
+    out.textContent = `${v}${k === 'opacity' ? '%' : k === 'strength' ? '' : 'px'}`;
+    ed.applyStyle(k === 'opacity' ? { opacity: v / 100 } : { [k]: v } as Partial<ToolStyle>, false);
+  });
+  bar.addEventListener('change', e => {
+    const t = e.target as HTMLInputElement;
+    if (t.type === 'range' || t.type === 'color') { if (ed.selection.size) ed.commit(); }
+  });
+}

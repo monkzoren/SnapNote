@@ -1,0 +1,417 @@
+import {
+  Doc, Shape, ImageShape, BlurShape, StrokeShape, TextShape, MarkerShape, LineShape,
+  Rect, imageBounds, markerNumber,
+} from './doc';
+
+export const FONT_STACK = `'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif`;
+
+type Drawable = ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+
+/**
+ * Image + derived-pixel cache shared by the editor and exporters.
+ * `base` is a composite of all image layers, used by blur shapes.
+ */
+export class Assets {
+  images = new Map<string, Drawable>();
+  private pending = new Map<string, Promise<void>>();
+  private baseSig = '';
+  private base: { canvas: HTMLCanvasElement; bounds: Rect } | null = null;
+  private blurCache = new Map<string, { key: string; canvas: HTMLCanvasElement; aabb: Rect }>();
+  onLoad: () => void = () => {};
+
+  constructor(public resolve: (src: string) => string | Promise<string>) {}
+
+  set(src: string, img: Drawable) {
+    this.images.set(src, img);
+    this.baseSig = '';
+  }
+
+  get(src: string): Drawable | undefined {
+    const img = this.images.get(src);
+    if (img || this.pending.has(src)) return img;
+    const p = (async () => {
+      try {
+        const url = await this.resolve(src);
+        if (!url) return;
+        const el = new Image();
+        el.decoding = 'async';
+        el.src = url;
+        await el.decode();
+        this.images.set(src, el);
+        this.baseSig = '';
+        this.onLoad();
+      } catch (e) {
+        console.warn('image failed', src, e);
+      }
+    })();
+    this.pending.set(src, p);
+    return undefined;
+  }
+
+  whenLoaded(doc: Doc): Promise<void> {
+    for (const s of doc.shapes) if (s.type === 'image') this.get(s.src);
+    return Promise.all([...this.pending.values()]).then(() => {});
+  }
+
+  clear() {
+    this.images.clear();
+    this.pending.clear();
+    this.blurCache.clear();
+    this.base = null;
+    this.baseSig = '';
+  }
+
+  /** Composite of image layers (cached until any image layer changes). */
+  baseComposite(doc: Doc) {
+    const imgs = doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[];
+    const sig = imgs.map(s => `${s.id}:${s.src}:${s.x},${s.y},${s.w},${s.h},${s.rot},${s.opacity},${this.images.has(s.src)}`).join('|');
+    if (sig === this.baseSig && this.base) return this.base;
+    const b = imageBounds({ ...doc, shapes: imgs });
+    if (!b) return null;
+    const c = this.base?.canvas ?? document.createElement('canvas');
+    c.width = Math.max(1, Math.ceil(b.w));
+    c.height = Math.max(1, Math.ceil(b.h));
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.translate(-b.x, -b.y);
+    for (const s of imgs) drawImageShape(ctx, s, this);
+    this.base = { canvas: c, bounds: b };
+    this.baseSig = sig;
+    this.blurCache.clear();
+    return this.base;
+  }
+
+  blurred(doc: Doc, s: BlurShape) {
+    const base = this.baseComposite(doc);
+    if (!base) return null;
+    const aabb = rotatedAABB(s);
+    const key = `${aabb.x},${aabb.y},${aabb.w},${aabb.h},${s.mode},${s.strength},${this.baseSig.length}`;
+    const hit = this.blurCache.get(s.id);
+    if (hit && hit.key === key) return hit;
+    const k = Math.max(2, s.strength);
+    const sw = Math.max(1, Math.round(aabb.w / k));
+    const sh = Math.max(1, Math.round(aabb.h / k));
+    const c = hit?.canvas ?? document.createElement('canvas');
+    if (s.mode === 'pixelate') {
+      c.width = sw; c.height = sh;
+      const ctx = c.getContext('2d')!;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'medium';
+      ctx.clearRect(0, 0, sw, sh);
+      ctx.drawImage(base.canvas, aabb.x - base.bounds.x, aabb.y - base.bounds.y, aabb.w, aabb.h, 0, 0, sw, sh);
+    } else {
+      // Cheap, strong blur: two-step downscale then smooth upscale on draw.
+      const tmp = document.createElement('canvas');
+      tmp.width = Math.max(1, Math.round(aabb.w / 2)); tmp.height = Math.max(1, Math.round(aabb.h / 2));
+      const t = tmp.getContext('2d')!;
+      t.imageSmoothingQuality = 'high';
+      t.drawImage(base.canvas, aabb.x - base.bounds.x, aabb.y - base.bounds.y, aabb.w, aabb.h, 0, 0, tmp.width, tmp.height);
+      c.width = sw; c.height = sh;
+      const ctx = c.getContext('2d')!;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(tmp, 0, 0, sw, sh);
+    }
+    const entry = { key, canvas: c, aabb };
+    this.blurCache.set(s.id, entry);
+    return entry;
+  }
+}
+
+export function rotatedAABB(s: { x: number; y: number; w: number; h: number; rot: number }): Rect {
+  if (!s.rot) return { x: Math.floor(s.x), y: Math.floor(s.y), w: Math.ceil(s.w), h: Math.ceil(s.h) };
+  const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+  const c = Math.abs(Math.cos(s.rot)), sn = Math.abs(Math.sin(s.rot));
+  const w = s.w * c + s.h * sn, h = s.w * sn + s.h * c;
+  return { x: Math.floor(cx - w / 2), y: Math.floor(cy - h / 2), w: Math.ceil(w), h: Math.ceil(h) };
+}
+
+function withFrame(ctx: CanvasRenderingContext2D, s: { x: number; y: number; w: number; h: number; rot: number }, fn: () => void) {
+  ctx.save();
+  if (s.rot) {
+    const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate(s.rot);
+    ctx.translate(-cx, -cy);
+  }
+  fn();
+  ctx.restore();
+}
+
+function drawImageShape(ctx: CanvasRenderingContext2D, s: ImageShape, assets: Assets) {
+  const img = assets.get(s.src);
+  if (!img) return;
+  withFrame(ctx, s, () => {
+    ctx.globalAlpha *= s.opacity;
+    ctx.drawImage(img, s.x, s.y, s.w, s.h);
+  });
+}
+
+// ---------- text measuring ----------
+const measureCtx = document.createElement('canvas').getContext('2d')!;
+export function textFont(size: number, weight = 500) {
+  return `${weight} ${size}px ${FONT_STACK}`;
+}
+export function measureText(text: string, size: number, weight = 500) {
+  measureCtx.font = textFont(size, weight);
+  const lines = text.split('\n');
+  let w = 0;
+  for (const l of lines) w = Math.max(w, measureCtx.measureText(l || ' ').width);
+  return { w, h: lines.length * size * 1.3, lines };
+}
+
+export const TEXT_PAD = 0.45; // × font size, padding when text has a background
+
+export function textBox(s: TextShape) {
+  const m = measureText(s.text || ' ', s.size);
+  const pad = s.bg ? s.size * TEXT_PAD : 0;
+  return { w: m.w + pad * 2, h: m.h + pad * 2 - (s.bg ? s.size * 0.1 : 0) };
+}
+
+function luminance(hex: string) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return 0.5;
+  const n = parseInt(m[1], 16);
+  return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+}
+export function contrastOn(hex: string) {
+  return luminance(hex) > 0.62 ? '#111216' : '#ffffff';
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
+}
+
+function drawText(ctx: CanvasRenderingContext2D, s: TextShape) {
+  withFrame(ctx, s, () => {
+    ctx.globalAlpha *= s.opacity;
+    const sx = s.w / Math.max(1, textBox(s).w);
+    ctx.translate(s.x, s.y);
+    ctx.scale(sx, sx);
+    const pad = s.bg ? s.size * TEXT_PAD : 0;
+    const m = measureText(s.text || ' ', s.size);
+    if (s.bg) {
+      ctx.shadowColor = 'rgba(0,0,0,0.25)';
+      ctx.shadowBlur = s.size * 0.5;
+      ctx.shadowOffsetY = s.size * 0.12;
+      roundRect(ctx, 0, 0, m.w + pad * 2, m.h + pad * 2 - s.size * 0.1, s.size * 0.45);
+      ctx.fillStyle = s.color;
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+    }
+    ctx.font = textFont(s.size);
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = s.bg ? contrastOn(s.color) : s.color;
+    m.lines.forEach((l, i) => ctx.fillText(l, pad, pad + s.size * 0.65 + i * s.size * 1.3 - (s.bg ? s.size * 0.05 : 0)));
+  });
+}
+
+export function markerGeom(s: MarkerShape) {
+  const r = s.size / 2;
+  const fs = Math.round(s.size * 0.6);
+  const label = s.text.trim();
+  if (!label) return { r, fs, pill: null as null | Rect, lines: [] as string[] };
+  const m = measureText(label, fs, 500);
+  const padL = s.size * 0.32, padR = s.size * 0.5;
+  const ph = Math.max(s.size + padL * 0.9, m.h + s.size * 0.45);
+  const pill = { x: s.x - r - padL * 0.6, y: s.y - ph / 2, w: s.size + padL * 0.6 + padL + m.w + padR, h: ph };
+  return { r, fs, pill, lines: m.lines };
+}
+
+function drawMarker(ctx: CanvasRenderingContext2D, doc: Doc, s: MarkerShape) {
+  const g = markerGeom(s);
+  ctx.save();
+  ctx.globalAlpha *= s.opacity;
+  if (g.pill) {
+    ctx.shadowColor = 'rgba(0,0,0,0.3)';
+    ctx.shadowBlur = s.size * 0.5;
+    ctx.shadowOffsetY = s.size * 0.1;
+    roundRect(ctx, g.pill.x, g.pill.y, g.pill.w, g.pill.h, Math.min(g.pill.h / 2, s.size * 0.55));
+    ctx.fillStyle = 'rgba(28,29,36,0.94)';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = Math.max(1, s.size * 0.03);
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.stroke();
+    ctx.font = textFont(g.fs, 500);
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    const lh = g.fs * 1.3;
+    const top = s.y - ((g.lines.length - 1) * lh) / 2;
+    g.lines.forEach((l, i) => ctx.fillText(l, s.x + g.r + s.size * 0.32, top + i * lh + g.fs * 0.04));
+  } else {
+    ctx.shadowColor = 'rgba(0,0,0,0.3)';
+    ctx.shadowBlur = s.size * 0.35;
+    ctx.shadowOffsetY = s.size * 0.08;
+  }
+  ctx.beginPath();
+  ctx.arc(s.x, s.y, g.r, 0, Math.PI * 2);
+  ctx.fillStyle = s.color;
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = Math.max(1.5, s.size * 0.07);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.stroke();
+  ctx.fillStyle = contrastOn(s.color);
+  ctx.font = textFont(Math.round(s.size * 0.56), 700);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(markerNumber(doc, s)), s.x, s.y + s.size * 0.03);
+  ctx.restore();
+}
+
+export function arrowHead(width: number) {
+  const len = Math.max(14, width * 4.2);
+  return { len, half: len * 0.55 };
+}
+
+function drawLine(ctx: CanvasRenderingContext2D, s: LineShape) {
+  ctx.save();
+  ctx.globalAlpha *= s.opacity;
+  ctx.strokeStyle = ctx.fillStyle = s.color;
+  ctx.lineWidth = s.width;
+  ctx.lineCap = 'round';
+  const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  let ex = s.x2, ey = s.y2;
+  if (s.type === 'arrow') {
+    const h = arrowHead(s.width);
+    const hl = Math.min(h.len, len * 0.6);
+    const hw = hl * 0.55;
+    ex = s.x2 - ux * hl * 0.8;
+    ey = s.y2 - uy * hl * 0.8;
+    ctx.beginPath();
+    ctx.moveTo(s.x2, s.y2);
+    ctx.lineTo(s.x2 - ux * hl - uy * hw, s.y2 - uy * hl + ux * hw);
+    ctx.quadraticCurveTo(s.x2 - ux * hl * 0.75, s.y2 - uy * hl * 0.75, s.x2 - ux * hl + uy * hw, s.y2 - uy * hl - ux * hw);
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, s.width * 0.5);
+    ctx.fill();
+    ctx.stroke();
+    ctx.lineWidth = s.width;
+  }
+  ctx.beginPath();
+  ctx.moveTo(s.x1, s.y1);
+  ctx.lineTo(ex, ey);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function strokePath(ctx: CanvasRenderingContext2D, pts: number[], sx = 1, sy = 1) {
+  ctx.beginPath();
+  const n = pts.length / 2;
+  if (n === 0) return;
+  ctx.moveTo(pts[0] * sx, pts[1] * sy);
+  if (n === 1) { ctx.lineTo(pts[0] * sx + 0.01, pts[1] * sy); return; }
+  for (let i = 1; i < n - 1; i++) {
+    const x = pts[i * 2] * sx, y = pts[i * 2 + 1] * sy;
+    const nx = pts[i * 2 + 2] * sx, ny = pts[i * 2 + 3] * sy;
+    ctx.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+  }
+  ctx.lineTo(pts[(n - 1) * 2] * sx, pts[(n - 1) * 2 + 1] * sy);
+}
+
+function drawStroke(ctx: CanvasRenderingContext2D, s: StrokeShape) {
+  withFrame(ctx, s, () => {
+    ctx.translate(s.x, s.y);
+    const sx = s.bw ? s.w / s.bw : 1, sy = s.bh ? s.h / s.bh : 1;
+    ctx.globalAlpha *= s.opacity * (s.type === 'highlight' ? 0.42 : 1);
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.width;
+    ctx.lineCap = s.type === 'highlight' ? 'butt' : 'round';
+    ctx.lineJoin = 'round';
+    if (s.type === 'highlight') ctx.lineCap = 'square';
+    strokePath(ctx, s.pts, sx, sy);
+    ctx.stroke();
+  });
+}
+
+function drawBlur(ctx: CanvasRenderingContext2D, doc: Doc, s: BlurShape, assets: Assets) {
+  const b = assets.blurred(doc, s);
+  if (!b) return;
+  // Clip to the (possibly rotated) frame, but draw the pixels below unrotated.
+  ctx.save();
+  if (s.rot) {
+    const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+    ctx.translate(cx, cy); ctx.rotate(s.rot); ctx.translate(-cx, -cy);
+    ctx.beginPath(); ctx.rect(s.x, s.y, s.w, s.h);
+    ctx.translate(cx, cy); ctx.rotate(-s.rot); ctx.translate(-cx, -cy);
+  } else {
+    ctx.beginPath(); ctx.rect(s.x, s.y, s.w, s.h);
+  }
+  ctx.clip();
+  ctx.globalAlpha *= s.opacity;
+  ctx.imageSmoothingEnabled = s.mode === 'blur';
+  ctx.drawImage(b.canvas, b.aabb.x, b.aabb.y, b.aabb.w, b.aabb.h);
+  ctx.restore();
+}
+
+function drawRect(ctx: CanvasRenderingContext2D, s: Shape & { type: 'rect' | 'ellipse' }) {
+  withFrame(ctx, s, () => {
+    ctx.globalAlpha *= s.opacity;
+    ctx.beginPath();
+    if (s.type === 'rect') {
+      const hw = s.fill ? 0 : s.width / 2;
+      ctx.roundRect(s.x + hw, s.y + hw, Math.max(0, s.w - hw * 2), Math.max(0, s.h - hw * 2), s.radius);
+    } else {
+      ctx.ellipse(s.x + s.w / 2, s.y + s.h / 2, Math.max(0.5, s.w / 2 - (s.fill ? 0 : s.width / 2)), Math.max(0.5, s.h / 2 - (s.fill ? 0 : s.width / 2)), 0, 0, Math.PI * 2);
+    }
+    if (s.fill) {
+      ctx.fillStyle = s.color;
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+  });
+}
+
+export function drawShape(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape, assets: Assets) {
+  switch (s.type) {
+    case 'image': return drawImageShape(ctx, s, assets);
+    case 'rect': case 'ellipse': return drawRect(ctx, s);
+    case 'line': case 'arrow': return drawLine(ctx, s);
+    case 'brush': case 'highlight': return drawStroke(ctx, s);
+    case 'text': return drawText(ctx, s);
+    case 'marker': return drawMarker(ctx, doc, s);
+    case 'blur': return drawBlur(ctx, doc, s, assets);
+  }
+}
+
+export interface RenderOpts {
+  annotations?: boolean;   // false → only image layers ("original")
+  hide?: Set<string>;      // shapes not to draw (e.g. text being edited)
+}
+
+/** Draws the document in doc coordinates onto an already-transformed context. */
+export function drawDoc(ctx: CanvasRenderingContext2D, doc: Doc, assets: Assets, opts: RenderOpts = {}) {
+  const ann = opts.annotations !== false;
+  for (const s of doc.shapes) {
+    if (!s.visible) continue;
+    if (!ann && s.type !== 'image') continue;
+    if (opts.hide?.has(s.id)) continue;
+    drawShape(ctx, doc, s, assets);
+  }
+}
+
+/** Render to a fresh canvas (for copy / export / thumbnails). */
+export function renderToCanvas(doc: Doc, assets: Assets, opts: RenderOpts & { scale?: number; area?: Rect; background?: string | null } = {}) {
+  const area = opts.area ?? doc.crop;
+  const scale = opts.scale ?? 1;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(area.w * scale));
+  c.height = Math.max(1, Math.round(area.h * scale));
+  const ctx = c.getContext('2d')!;
+  // White page by default: clipboards on Windows drop alpha (transparent → black).
+  const bg = opts.background === undefined ? '#ffffff' : opts.background;
+  if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, c.width, c.height); }
+  ctx.imageSmoothingQuality = 'high';
+  ctx.scale(scale, scale);
+  ctx.translate(-area.x, -area.y);
+  drawDoc(ctx, doc, assets, opts);
+  return c;
+}

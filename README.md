@@ -1,0 +1,102 @@
+# SnapNote
+
+Capture → annotate → share. A fast, minimal screenshot and feedback tool: everything Snipping Tool does, plus a snap history, layers, numbered feedback markers, blur, append, and one-click copy of the image *or* the feedback as a numbered list.
+
+Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dependency-free TypeScript + Canvas 2D editor. The Windows build is a single ~10 MB `.exe` that uses the WebView2 runtime already on Windows 10/11. The same code builds for macOS and Linux.
+
+## Features
+
+| | |
+|---|---|
+| **Capture** | Rectangle, window, free-form and full-screen snips on every monitor, with an optional 3/5/10 s delay. Global shortcut (default <kbd>Alt+Shift+S</kbd>, configurable) works while SnapNote sits in the tray. New captures are copied to the clipboard automatically, like Snipping Tool. |
+| **Record** | Screen recording to WebM through the system screen-share picker. |
+| **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
+| **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
+| **Tools** | Select, crop (non-destructive), arrow, line, rectangle, ellipse, brush, highlighter, text, numbered marker, blur/pixelate. |
+| **Numbered markers** | Click to drop ①, ②, ③… then type the note. Numbers stay sequential when you delete or reorder (drag in the Annotations list). |
+| **Quick Copy** | Image with annotations · annotation text as a numbered list (rich HTML `<ol>` + plain-text fallback, so pasting into Word, Docs, Slack, Teams or Jira keeps the list) · original screenshot without annotations · Save as PNG/JPEG. |
+| **History** | Snap History strip and a full gallery with search (titles, note text, dates) and filters. Both are virtualized, so thousands of snaps stay smooth. |
+| **Cloud** | The library is a plain folder. Point it at Google Drive, Dropbox, OneDrive or iCloud Drive (auto-detected in Settings) and it syncs across machines. |
+| **Clean by default** | The layers and history panels hide until you move the mouse to the right or bottom edge (pin them if you prefer). Tool options appear in a small bar only while a tool or selection needs them. <kbd>Tab</kbd> toggles focus mode. |
+
+### Keyboard shortcuts (Photoshop-style)
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| V | Select / move | C | Crop |
+| A | Arrow | L | Line |
+| R (U, M) | Rectangle | E (O) | Ellipse |
+| B | Brush | H | Highlighter |
+| T | Text | N | Numbered marker |
+| X | Blur / pixelate | Tab | Focus mode |
+| [ / ] | Size − / + (Shift = bigger steps) | 1 … 9, 0 | Opacity 10 % … 100 % (selection, or the tool) |
+| Ctrl+N | New capture | Ctrl+Shift+N | Capture & append |
+| Ctrl+C | Copy image | Ctrl+Shift+C | Copy annotation text |
+| Ctrl+Alt+C | Copy original | Ctrl+S | Save as |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo | Ctrl+J | Duplicate layer |
+| Ctrl+] / Ctrl+[ | Bring forward / send backward (Shift: to front/back) | Alt+drag | Duplicate while moving |
+| Space+drag | Pan | Ctrl+wheel | Zoom |
+| Ctrl+0 / Ctrl+1 | Fit / 100 % | Ctrl+H | History |
+| Shift while drawing | Square / circle / 15° angles / straight brush line | Alt while drawing | From centre |
+
+## Download
+
+Every push builds Windows, macOS and Linux packages in GitHub Actions (**Actions → Build → Artifacts**):
+
+- `SnapNote-windows`: `SnapNote-portable.exe` (just run it), plus an NSIS installer and an MSI.
+- `SnapNote-macos`: `.dmg`
+- `SnapNote-linux`: `.deb` and `.AppImage`
+
+Pushing a `v*` tag publishes them as a GitHub Release.
+
+> The builds are not code-signed yet, so Windows SmartScreen will warn on first run (**More info → Run anyway**).
+
+## Develop
+
+Requirements: Node 20+, Rust (stable), and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+```bash
+npm install
+npm run tauri dev      # run the app with hot reload
+npm run tauri build    # release build + installers in src-tauri/target/release/bundle
+```
+
+`npm run dev` alone serves the UI in a normal browser with a fallback backend (IndexedDB storage, `getDisplayMedia` capture), which is handy for UI work.
+
+## How it's built (and why it's fast)
+
+- **Capture never PNG-encodes on the hot path.** Rust grabs all monitors in parallel ([xcap](https://github.com/nashaofu/xcap)), keeps the frames in memory and sends raw RGBA to the overlay and editor over Tauri's binary IPC. The PNG of the original is written on a background thread.
+- **Overlay windows are reused**, so after the first snip the selection overlay appears instantly.
+- **The editor is a single Canvas 2D surface** that redraws only on demand (`requestAnimationFrame`), with coalesced pointer events for smooth brushes. Blur is computed from a cached composite of the screenshot layers, so dragging a blur box stays at 60 fps.
+- **Documents are small JSON** (screenshots are referenced by file name), so undo is cheap snapshots and autosave is instant.
+- **No UI framework**: the front end is about 30 kB gzipped.
+
+```
+src/                    front end (TypeScript)
+  editor/doc.ts         document model (shapes, layers, crop)
+  editor/render.ts      drawing, blur cache, export
+  editor/editor.ts      interaction: tools, selection/transform, undo
+  ui/                   panels, history strip + gallery, icons
+  overlay.ts            the full-screen selection overlay
+  platform.ts           backend bridge (Tauri / browser fallback)
+src-tauri/src/          backend (Rust)
+  capture.rs            monitor capture, overlays, crop, free-form mask
+  library.rs            notes on disk, index, cloud-folder detection, export
+  clip.rs               clipboard (raw RGBA image, HTML + text)
+  lib.rs                tray, global shortcut, settings, wiring
+```
+
+### Library layout
+
+```
+<library>/index.json            list used by history + gallery (rebuilt from notes if missing)
+<library>/notes/<id>/note.json  layers, crop, title
+<library>/notes/<id>/img-*.png  original screenshots, never modified
+<library>/notes/<id>/thumb.jpg  thumbnail
+```
+
+## Known limitations
+
+- Windows reserves <kbd>Win+Shift+S</kbd> for its own Snipping Tool. Set SnapNote's shortcut to <kbd>PrintScreen</kbd> in Settings and turn off *"Use the Print screen key to open Snipping Tool"* in Windows Settings → Accessibility → Keyboard if you want that key.
+- Recordings can be played back, saved and kept in history; they can't be annotated yet.
+- On Linux under Wayland, screen capture depends on the compositor's portal support.
