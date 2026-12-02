@@ -560,7 +560,9 @@ export async function startApp(p: Platform) {
       ${p.native ? `<section>
         <h3>Capture</h3>
         <div class="field"><span>Global shortcut</span><input id="hotkey" value="${esc(s.hotkey)}" placeholder="Press keys…" readonly><small class="muted">Click, then press a combination. Works while SnapNote runs in the tray.</small></div>
-        ${isWindows && s.hotkey !== 'PrintScreen' ? `<div class="row ps-row"><button class="pill-btn" data-act="printscreen">Use Print Screen for SnapNote</button><small class="muted">Turns off Windows' “Use the Print screen key to open screen capture” for your account.</small></div>` : ''}
+        ${isWindows ? `<label class="check"><input type="checkbox" id="winshifts" ${s.winShiftS !== false ? 'checked' : ''}> Replace Snipping Tool: <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> and <kbd>Print Screen</kbd> open SnapNote</label>` : ''}
+        <label class="check"><input type="checkbox" id="startos" ${s.startWithOs !== false ? 'checked' : ''}> Start SnapNote when I sign in (in the tray)</label>
+        <label class="check"><input type="checkbox" id="openeditor" ${s.openEditor !== false ? 'checked' : ''}> Open the editor after a capture <span class="muted">– off: just copy and keep it in history, like Snipping Tool</span></label>
         <label class="check"><input type="checkbox" id="autocopy" ${s.autoCopy ? 'checked' : ''}> Keep the clipboard up to date – copy every capture and every edit automatically</label>
         <label class="check"><input type="checkbox" id="tray" ${s.closeToTray ? 'checked' : ''}> Keep running in the tray when the window is closed</label>
       </section>` : ''}
@@ -588,11 +590,6 @@ export async function startApp(p: Platform) {
         } catch (err) { toast(String(err), 'err'); }
       };
       if (b.dataset.theme) { setTheme(b.dataset.theme as Theme); void openSettings(); return; }
-      if (b.dataset.act === 'printscreen') {
-        try { await p.usePrintScreen(); info = await p.libraryInfo(); toast('Print Screen now opens SnapNote'); void openSettings(); }
-        catch (err) { toast(String(err), 'err'); }
-        return;
-      }
       if (b.dataset.act === 'close') close();
       else if (b.dataset.path) await switchTo(b.dataset.path);
       else if (b.dataset.act === 'pick') { const f = await p.pickFolder(); if (f) await switchTo(f); }
@@ -605,6 +602,9 @@ export async function startApp(p: Platform) {
         hotkey: ($('#hotkey') as HTMLInputElement).value,
         autoCopy: ($('#autocopy') as HTMLInputElement).checked,
         closeToTray: ($('#tray') as HTMLInputElement).checked,
+        winShiftS: ($('#winshifts') as HTMLInputElement | null)?.checked ?? s.winShiftS,
+        startWithOs: ($('#startos') as HTMLInputElement).checked,
+        openEditor: ($('#openeditor') as HTMLInputElement).checked,
       };
       try { await p.setSettings(next); info.settings = { ...next, libraryDir: info.settings.libraryDir }; toast('Settings saved'); } catch (err) { toast(String(err), 'err'); }
     };
@@ -621,6 +621,9 @@ export async function startApp(p: Platform) {
       });
       $('#autocopy').addEventListener('change', () => void save());
       $('#tray').addEventListener('change', () => void save());
+      $('#winshifts')?.addEventListener('change', () => void save());
+      $('#startos').addEventListener('change', () => void save());
+      $('#openeditor').addEventListener('change', () => void save());
     }
     ($('.modal [data-act=close]') as HTMLElement).focus();
   }
@@ -716,7 +719,7 @@ export async function startApp(p: Platform) {
   editor.onView();
   // Open the latest snap so the app never starts blank if there is history.
   if (entries[0]) await openNote(entries[0].id);
-  requestAnimationFrame(() => p.win.show());
+  if (!(await p.launchedHidden())) requestAnimationFrame(() => p.win.show());
   if (!p.native) (window as any).__snapnote = { editor, platform: p, capture, copyText, openNote, get doc() { return doc; } };
 }
 
@@ -817,7 +820,7 @@ function shell(p: Platform): string {
             <div class="empty-icon">${icon('camera', 30)}</div>
             <h1>Capture something</h1>
             <p>Snip an area, a window or the whole screen – then mark it up and copy it anywhere.</p>
-            <button class="primary big" id="empty-capture">${icon('camera', 18)} New capture <kbd>${MOD}+N</kbd></button>
+            <button class="primary big" id="empty-capture">${icon('camera', 18)} New capture <kbd>${isWindows && p.native ? 'Win+Shift+S' : `${MOD}+N`}</kbd></button>
             <p class="muted small">${p.native ? 'Global shortcut works from anywhere. ' : ''}You can also paste (${MOD}+V) or drop an image here.</p>
           </div>
         </div>

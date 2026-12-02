@@ -8,7 +8,7 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 
 | | |
 |---|---|
-| **Capture** | Rectangle, window, free-form and full-screen snips on every monitor, with an optional 3/5/10 s delay. Global shortcut (default <kbd>Alt+Shift+S</kbd>, configurable) works while SnapNote sits in the tray. New captures are copied to the clipboard automatically, like Snipping Tool. |
+| **Capture** | Rectangle, window, free-form and full-screen snips on every monitor, with an optional 3/5/10 s delay. Replaces Snipping Tool on Windows: <kbd>Win+Shift+S</kbd> and <kbd>Print Screen</kbd> open SnapNote, plus a configurable shortcut (default <kbd>Alt+Shift+S</kbd>). Starts with Windows in the tray. Optional quick mode: copy + save without opening the editor. New captures are copied to the clipboard automatically, like Snipping Tool. |
 | **Record** | Screen recording to WebM through the system screen-share picker. |
 | **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
 | **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
@@ -97,6 +97,6 @@ src-tauri/src/          backend (Rust)
 
 ## Known limitations
 
-- Windows reserves <kbd>Win+Shift+S</kbd> for its own Snipping Tool. Set SnapNote's shortcut to <kbd>PrintScreen</kbd> in Settings and turn off *"Use the Print screen key to open Snipping Tool"* in Windows Settings → Accessibility → Keyboard if you want that key.
+- Win+Shift+S / Print Screen are taken over with a low-level keyboard hook while SnapNote runs. Windows doesn't deliver keys to the hook while an app running as administrator is focused, so Snipping Tool opens in that case.
 - Recordings can be played back, saved and kept in history; they can't be annotated yet.
 - On Linux under Wayland, screen capture depends on the compositor's portal support.

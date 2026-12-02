@@ -2,6 +2,8 @@ mod capture;
 mod clip;
 mod library;
 mod settings;
+#[cfg(windows)]
+mod winkey;
 
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
@@ -37,15 +39,19 @@ fn get_settings(state: tauri::State<'_, SettingsState>) -> Settings {
 /// (settings are still saved).
 #[tauri::command]
 fn set_settings(app: AppHandle, state: tauri::State<'_, SettingsState>, settings: Settings) -> Result<(), String> {
+    let start_with_os = settings.start_with_os;
     let hotkey_changed = {
         let mut s = state.0.lock().unwrap();
         let changed = s.hotkey != settings.hotkey;
         let lib = s.library_dir.clone();
         *s = settings;
         s.library_dir = lib; // only changed through set_library_dir
+        #[cfg(windows)]
+        winkey::set_enabled(s.win_shift_s);
         settings::save(&app, &s)?;
         changed.then(|| s.hotkey.clone())
     };
+    apply_autostart(&app, start_with_os);
     if let Some(h) = hotkey_changed {
         register_hotkey(&app, &h)?;
     }
@@ -64,41 +70,22 @@ fn close_main(app: AppHandle) {
     }
 }
 
-/// Make Print Screen open SnapNote instead of Windows' Snipping Tool.
-/// On Windows this turns off "Use the Print screen key to open screen capture"
-/// for the current user (the same switch as in Settings > Accessibility > Keyboard).
+/// Started by the OS at login (--hidden): stay in the tray, don't show the window.
+static LAUNCHED_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
-fn use_print_screen(app: AppHandle, state: tauri::State<'_, SettingsState>) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let ok = std::process::Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Control Panel\Keyboard",
-                "/v",
-                "PrintScreenKeyForSnippingEnabled",
-                "/t",
-                "REG_DWORD",
-                "/d",
-                "0",
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success();
-        if !ok {
-            return Err("Could not change the Windows Print Screen setting".into());
-        }
+fn launched_hidden() -> bool {
+    LAUNCHED_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn apply_autostart(app: &AppHandle, on: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    let current = al.is_enabled().unwrap_or(false);
+    let res = if on && !current { al.enable() } else if !on && current { al.disable() } else { Ok(()) };
+    if let Err(e) = res {
+        eprintln!("autostart: {e}");
     }
-    {
-        let mut s = state.0.lock().unwrap();
-        s.hotkey = "PrintScreen".into();
-        settings::save(&app, &s)?;
-    }
-    register_hotkey(&app, "PrintScreen")
 }
 
 /// Front-end errors end up in the terminal / log for diagnostics.
@@ -114,9 +101,16 @@ fn quit(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args().any(|a| a == "--hidden") {
+        LAUNCHED_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -133,6 +127,9 @@ pub fn run() {
             let handle = app.handle().clone();
             let s = settings::load(&handle);
             let hotkey = s.hotkey.clone();
+            let start_with_os = s.start_with_os;
+            #[cfg(windows)]
+            winkey::install(handle.clone(), s.win_shift_s);
             app.manage(SettingsState(Mutex::new(s)));
 
             let dir = library::library_dir(&handle);
@@ -140,6 +137,7 @@ pub fn run() {
             let _ = app.asset_protocol_scope().allow_directory(&dir, true);
             app.manage(library::LibraryState(Mutex::new(library::load_index(&dir))));
 
+            apply_autostart(&handle, start_with_os);
             if let Err(e) = register_hotkey(&handle, &hotkey) {
                 eprintln!("{e}");
             }
@@ -184,7 +182,7 @@ pub fn run() {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(4000));
                 if let Some(w) = h.get_webview_window("main") {
-                    if !w.is_visible().unwrap_or(true) {
+                    if !w.is_visible().unwrap_or(true) && !launched_hidden() {
                         let _ = w.show();
                     }
                 }
@@ -207,7 +205,7 @@ pub fn run() {
             set_settings,
             close_main,
             js_log,
-            use_print_screen,
+            launched_hidden,
             quit,
             capture::start_capture,
             capture::overlay_info,

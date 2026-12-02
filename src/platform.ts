@@ -21,6 +21,9 @@ export interface Settings {
   hotkey: string;
   autoCopy: boolean;
   closeToTray: boolean;
+  winShiftS?: boolean;
+  startWithOs?: boolean;
+  openEditor?: boolean;
   defaultMode: CaptureMode;
 }
 
@@ -64,8 +67,8 @@ export interface Platform {
   setLibraryDir(path: string, migrate: boolean): Promise<Entry[]>;
   pickFolder(): Promise<string | null>;
   setSettings(s: Settings): Promise<void>;
-  /** Bind Print Screen to SnapNote (turns off Windows' own Print Screen → Snipping Tool). */
-  usePrintScreen(): Promise<void>;
+  /** True when the OS launched SnapNote at login (stay in the tray). */
+  launchedHidden(): Promise<boolean>;
   win: {
     minimize(): void; toggleMaximize(): void; close(): void; show(): void; startDrag(): void;
   };
@@ -131,7 +134,7 @@ async function tauriPlatform(): Promise<Platform> {
     },
     pickFolder: () => invoke('pick_folder'),
     setSettings: settings => invoke('set_settings', { settings }),
-    usePrintScreen: () => invoke('use_print_screen'),
+    launchedHidden: () => invoke('launched_hidden'),
     win: {
       minimize: () => void w.minimize(),
       toggleMaximize: () => void w.toggleMaximize(),
@@ -245,7 +248,7 @@ async function browserPlatform(): Promise<Platform> {
     async setLibraryDir() { return this.listNotes(); },
     async pickFolder() { return null; },
     async setSettings(s) { Object.assign(settings, s); },
-    async usePrintScreen() {},
+    async launchedHidden() { return false; },
     win: { minimize() {}, toggleMaximize() {}, close() {}, show() {}, startDrag() {} },
     // extra, browser-only helper used by startCapture and tests
     async injectCapture(c: HTMLCanvasElement, target: { noteId: string; append: boolean }) {

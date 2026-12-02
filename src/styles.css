@@ -484,7 +484,5 @@ body.overlay-mode canvas { position: fixed; inset: 0; width: 100vw; height: 100v
   position: fixed; top: 66px; left: 50%; transform: translateX(-50%); padding: 5px 12px; border-radius: 8px;
   background: rgba(28, 29, 36, 0.8); color: #c8c8d2; font-size: 12px; pointer-events: none;
 }
-.ps-row { margin: 0 0 8px 152px; gap: 10px; }
-.ps-row small { flex: 1; min-width: 200px; font-size: 11.5px; }
 .field .seg { justify-self: start; }
 .ann-list li.empty { display: block; }

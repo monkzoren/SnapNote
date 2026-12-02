@@ -461,7 +461,6 @@ fn deliver(app: &AppHandle, state: &State<'_, CaptureState>, img: RgbaImage) -> 
         let s = state.0.lock().unwrap();
         (s.target.clone(), s.main_was_visible)
     };
-    let _ = was_visible;
     let target = target.ok_or("no capture target")?;
     let image_id = format!("img-{}", library::now_ms());
     let (w, h) = (img.width(), img.height());
@@ -490,7 +489,10 @@ fn deliver(app: &AppHandle, state: &State<'_, CaptureState>, img: RgbaImage) -> 
         s.result = Some(img);
         s.busy = false;
     }
-    show_main(app);
+    let open_editor = app.state::<SettingsState>().0.lock().unwrap().open_editor;
+    if open_editor || was_visible {
+        show_main(app);
+    }
     let _ = app.emit_to(
         "main",
         "capture-done",

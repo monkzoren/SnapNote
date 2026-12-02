@@ -1,9 +1,14 @@
-SnapNote 0.1.1
+SnapNote 0.1.2
 
-## What's new in 0.1.1
+## What's new in 0.1.2 – replaces Snipping Tool
+- **Win+Shift+S and Print Screen open SnapNote** (Windows). Nothing on your system is changed: quit SnapNote or untick the setting and they open Snipping Tool again.
+- **Starts with Windows**, quietly in the tray, so the shortcuts always work
+- **Quick snips**: optionally just copy + keep in history without opening the editor, like Snipping Tool
+- Removed the 0.1.1 "Use Print Screen" button (no longer needed)
+
+## 0.1.1
 - Theme setting: System / Light / Dark
 - Clipboard stays up to date: every edit re-copies the annotated image (toggle in Settings)
-- "Use Print Screen for SnapNote" button in Settings (Windows)
 - The image stays centred when the window or panels resize; new Fit button; right-drag pans
 - Fixed overlapping hint text and the empty history strip
 

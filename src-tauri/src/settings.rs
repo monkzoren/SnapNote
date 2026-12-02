@@ -14,6 +14,13 @@ pub struct Settings {
     pub auto_copy: bool,
     /// Closing the window keeps SnapNote in the tray so the hotkey stays live.
     pub close_to_tray: bool,
+    /// Windows: Win+Shift+S and Print Screen open SnapNote instead of Snipping Tool.
+    pub win_shift_s: bool,
+    /// Launch at login, quietly into the tray.
+    pub start_with_os: bool,
+    /// Show the editor after a capture started from the tray / hotkey.
+    /// Off = Snipping Tool style: copy + save to history only.
+    pub open_editor: bool,
     pub default_mode: String,
 }
 
@@ -24,6 +31,9 @@ impl Default for Settings {
             hotkey: "Alt+Shift+S".into(),
             auto_copy: true,
             close_to_tray: true,
+            win_shift_s: true,
+            start_with_os: true,
+            open_editor: true,
             default_mode: "rect".into(),
         }
     }
