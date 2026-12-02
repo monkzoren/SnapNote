@@ -1,4 +1,7 @@
-SnapNote 0.1.5
+SnapNote 0.1.6
+
+## What's new in 0.1.6
+- Fixed: **Google Drive wasn't detected** when Windows isn't in English (e.g. "Min disk", "Meine Ablage", "Mon Drive") or when Drive uses a letter other than G:. Settings now offers Google Drive, and the top bar shows "Synced folder".
 
 ## What's new in 0.1.5
 - **Auto-updates**: SnapNote checks GitHub for new releases at startup and every 6 hours. An "Update" button appears in the top bar – one click downloads, verifies and installs it, then restarts. Settings → Updates has "Check for updates" and an on/off switch.
