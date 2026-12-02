@@ -74,7 +74,7 @@ export class Assets {
     const ctx = c.getContext('2d')!;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.translate(-b.x, -b.y);
-    for (const s of imgs) drawImageShape(ctx, s, this);
+    for (const s of imgs) drawImageShape(ctx, s, this, overlapsImageBelow(doc, s));
     this.base = { canvas: c, bounds: b };
     this.baseSig = sig;
     this.blurCache.clear();
@@ -137,13 +137,29 @@ function withFrame(ctx: CanvasRenderingContext2D, s: { x: number; y: number; w: 
   ctx.restore();
 }
 
-function drawImageShape(ctx: CanvasRenderingContext2D, s: ImageShape, assets: Assets) {
+function drawImageShape(ctx: CanvasRenderingContext2D, s: ImageShape, assets: Assets, shadow = false) {
   const img = assets.get(s.src);
   if (!img) return;
   withFrame(ctx, s, () => {
     ctx.globalAlpha *= s.opacity;
+    if (shadow) {
+      // Overlaid screenshots get a soft drop shadow so they read as a layer.
+      ctx.shadowColor = 'rgba(0,0,0,0.35)';
+      ctx.shadowBlur = Math.max(8, Math.min(s.w, s.h) * 0.03);
+      ctx.shadowOffsetY = ctx.shadowBlur * 0.3;
+    }
     ctx.drawImage(img, s.x, s.y, s.w, s.h);
   });
+}
+
+/** True if this screenshot sits on top of an earlier one. */
+export function overlapsImageBelow(doc: Doc, s: ImageShape): boolean {
+  for (const o of doc.shapes) {
+    if (o === s) return false;
+    if (o.type !== 'image' || !o.visible) continue;
+    if (o.x < s.x + s.w - 1 && o.x + o.w > s.x + 1 && o.y < s.y + s.h - 1 && o.y + o.h > s.y + 1) return true;
+  }
+  return false;
 }
 
 // ---------- text measuring ----------
@@ -400,7 +416,7 @@ function drawRect(ctx: CanvasRenderingContext2D, s: Shape & { type: 'rect' | 'el
 
 export function drawShape(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape, assets: Assets) {
   switch (s.type) {
-    case 'image': return drawImageShape(ctx, s, assets);
+    case 'image': return drawImageShape(ctx, s, assets, overlapsImageBelow(doc, s));
     case 'rect': case 'ellipse': return drawRect(ctx, s);
     case 'line': case 'arrow': return drawLine(ctx, s);
     case 'brush': case 'highlight': return drawStroke(ctx, s);

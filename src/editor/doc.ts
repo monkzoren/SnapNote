@@ -61,6 +61,8 @@ export interface Doc {
   video?: string;
   shapes: Shape[]; // bottom → top
   crop: Rect;
+  /** Canvas follows the screenshot layers until the user crops by hand. */
+  autoCrop?: boolean;
 }
 
 export function isFramed(s: Shape): s is FramedShape {
@@ -89,6 +91,7 @@ export function newDoc(id = newNoteId()): Doc {
     kind: 'image',
     shapes: [],
     crop: { x: 0, y: 0, w: 0, h: 0 },
+    autoCrop: true,
   };
 }
 

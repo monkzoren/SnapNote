@@ -155,18 +155,27 @@ export class Editor {
   }
 
   private snapshot() {
-    return JSON.stringify({ shapes: this.doc.shapes, crop: this.doc.crop, title: this.doc.title });
+    return JSON.stringify({ shapes: this.doc.shapes, crop: this.doc.crop, title: this.doc.title, autoCrop: !!this.doc.autoCrop });
   }
   private restore(snap: string) {
     const s = JSON.parse(snap);
     this.doc.shapes = s.shapes;
     this.doc.crop = s.crop;
+    this.doc.autoCrop = s.autoCrop;
     for (const id of [...this.selection]) if (!this.find(id)) this.selection.delete(id);
     this.onSelection();
     this.requestRender();
     this.onChange();
   }
   commit() {
+    if (this.doc.autoCrop) {
+      const b = imageBounds(this.doc);
+      const c = this.doc.crop;
+      if (b && (b.x !== c.x || b.y !== c.y || b.w !== c.w || b.h !== c.h)) {
+        this.doc.crop = { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) };
+        if (this.autoFit) this.fit();
+      }
+    }
     this.relayout();
     this.history.push(this.snapshot());
     this.onChange();
@@ -213,7 +222,8 @@ export class Editor {
     }
     const img: ImageShape = {
       id: uid('i'), type: 'image', name: b ? 'Appended screenshot' : 'Original screenshot',
-      visible: true, locked: true, opacity: 1, x, y, w, h, rot: 0, src, nw: w, nh: h,
+      // The base screenshot is locked; appended ones can be moved and overlaid.
+      visible: true, locked: !b, opacity: 1, x, y, w, h, rot: 0, src, nw: w, nh: h,
     };
     const lastImg = this.doc.shapes.map(s => s.type).lastIndexOf('image');
     this.doc.shapes.splice(lastImg + 1, 0, img);
@@ -281,7 +291,11 @@ export class Editor {
   setTool(t: Tool) {
     if (this.tool === t) return;
     this.finishTextEdit();
-    if (this.tool === 'crop') this.commit();
+    if (this.tool === 'crop') {
+      const b = imageBounds(this.doc), c = this.doc.crop;
+      if (b && (Math.round(b.x) !== c.x || Math.round(b.y) !== c.y || Math.round(b.w) !== c.w || Math.round(b.h) !== c.h)) this.doc.autoCrop = false;
+      this.commit();
+    }
     this.tool = t;
     if (t !== 'select') { this.selection.clear(); this.onSelection(); }
     this.updateCursor();
@@ -445,7 +459,7 @@ export class Editor {
 
   resetCrop() {
     const b = this.contentBounds();
-    if (b) { this.doc.crop = b; this.commit(); this.fit(); }
+    if (b) { this.doc.crop = b; this.doc.autoCrop = true; this.commit(); this.fit(); }
   }
 
   contentBounds(): Rect | null {
@@ -771,6 +785,8 @@ export class Editor {
         let dx = p.x - d.start.x, dy = p.y - d.start.y;
         if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
         d.moved = true;
+        if (!(e.ctrlKey || e.metaKey)) ({ dx, dy } = this.snapMove(d.orig, dx, dy));
+        else this.guides = null;
         for (const [id, o] of d.orig) {
           const s = this.find(id);
           if (!s || s.locked) continue;
@@ -813,6 +829,35 @@ export class Editor {
     }
     if (d.kind === 'move' || d.kind === 'handle' || d.kind === 'crop') this.relayout();
     this.requestRender();
+  }
+
+  /** Snap moving screenshots to other screenshots' edges/centres and the canvas. */
+  private guides: { x?: number; y?: number } | null = null;
+  private snapMove(orig: Map<string, Shape>, dx: number, dy: number) {
+    const moving = [...orig.values()];
+    if (!moving.some(s => s.type === 'image')) { this.guides = null; return { dx, dy }; }
+    let box: Rect | null = null;
+    for (const s of moving) box = box ? union(box, shapeAABB(s)) : shapeAABB(s);
+    if (!box) return { dx, dy };
+    const xs: number[] = [], ys: number[] = [];
+    for (const s of this.doc.shapes) {
+      if (s.type !== 'image' || !s.visible || orig.has(s.id)) continue;
+      xs.push(s.x, s.x + s.w / 2, s.x + s.w); ys.push(s.y, s.y + s.h / 2, s.y + s.h);
+    }
+    if (!this.doc.autoCrop) {
+      const c = this.doc.crop;
+      xs.push(c.x, c.x + c.w / 2, c.x + c.w); ys.push(c.y, c.y + c.h / 2, c.y + c.h);
+    }
+    const tol = 7 / this.view.zoom;
+    const best = (edges: number[], targets: number[]) => {
+      let off = 0, at: number | undefined, dist = tol;
+      for (const e of edges) for (const t of targets) if (Math.abs(t - e) < dist) { dist = Math.abs(t - e); off = t - e; at = t; }
+      return { off, at };
+    };
+    const bx = best([box.x + dx, box.x + dx + box.w / 2, box.x + dx + box.w], xs);
+    const by = best([box.y + dy, box.y + dy + box.h / 2, box.y + dy + box.h], ys);
+    this.guides = bx.at !== undefined || by.at !== undefined ? { x: bx.at, y: by.at } : null;
+    return { dx: dx + bx.off, dy: dy + by.off };
   }
 
   private dragCreate(d: Extract<Drag, { kind: 'create' }>, p: Pt, e: PointerEvent) {
@@ -920,7 +965,7 @@ export class Editor {
     if (!d) return;
     switch (d.kind) {
       case 'pan': this.updateCursor(); break;
-      case 'move': if (d.moved) this.commit(); break;
+      case 'move': this.guides = null; if (d.moved) this.commit(); else this.requestRender(); break;
       case 'handle': this.commit(); break;
       case 'marquee': this.requestRender(); break;
       case 'crop': this.requestRender(); this.onTool(); break;
@@ -1055,6 +1100,17 @@ export class Editor {
           ctx.stroke();
         }
       }
+    }
+    if (this.guides && this.drag?.kind === 'move') {
+      ctx.save();
+      ctx.strokeStyle = this.colors.accent;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (this.guides.x !== undefined) { const x = this.toScreen({ x: this.guides.x, y: 0 }).x; ctx.moveTo(x, 0); ctx.lineTo(x, this.h); }
+      if (this.guides.y !== undefined) { const y = this.toScreen({ x: 0, y: this.guides.y }).y; ctx.moveTo(0, y); ctx.lineTo(this.w, y); }
+      ctx.stroke();
+      ctx.restore();
     }
     if (this.drag?.kind === 'marquee') {
       const d = this.drag;

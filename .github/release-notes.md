@@ -1,6 +1,12 @@
-SnapNote 0.1.3
+SnapNote 0.1.4
 
-## What's new in 0.1.3
+## What's new in 0.1.4
+- **Move and overlay appended screenshots**: appended shots are movable layers you can drag on top of other screenshots (the first one stays locked as the base)
+- Snaps to the edges and centres of other screenshots while dragging (hold Ctrl to place freely)
+- Overlaid screenshots get a soft shadow; layer order via the Layers panel or Ctrl+] / Ctrl+[
+- The canvas follows the screenshots until you crop by hand – no empty space left behind
+
+## 0.1.3
 - **Text wraps automatically** at the right edge of the canvas – for text boxes and numbered-marker labels. Move it and it re-wraps live.
 - **Set a text box's width** with its left/right handles (corners still scale the font)
 - Fixed: the first keystroke in a new text box could be lost
