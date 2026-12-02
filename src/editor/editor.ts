@@ -104,6 +104,8 @@ export class Editor {
   private textEditor: HTMLTextAreaElement | null = null;
   private editingId: string | null = null;
   private fitted = false;
+  /** Re-fit on resize until the user zooms or pans. */
+  private autoFit = true;
   private colors = { bg: '#121318', accent: '#7c5cff', shadow: 'rgba(0,0,0,0.45)' };
 
   /** Fired after a committed change (undoable step). */
@@ -202,13 +204,22 @@ export class Editor {
   // ------------------------------------------------------------ view
   private resize() {
     const r = this.host.getBoundingClientRect();
+    const prevW = this.w, prevH = this.h;
+    if (!r.width || !r.height) return; // hidden window: fit once it's visible again
     this.dpr = window.devicePixelRatio || 1;
     this.w = r.width; this.h = r.height;
     this.canvas.width = Math.max(1, Math.round(r.width * this.dpr));
     this.canvas.height = Math.max(1, Math.round(r.height * this.dpr));
     this.canvas.style.width = r.width + 'px';
     this.canvas.style.height = r.height + 'px';
-    if (!this.fitted) this.fit(); else this.render();
+    // Stay fitted while the user hasn't zoomed/panned; otherwise keep the same spot centred.
+    if (this.autoFit || !this.fitted) this.fit();
+    else {
+      this.view.x += (r.width - prevW) / 2;
+      this.view.y += (r.height - prevH) / 2;
+      this.positionTextEditor();
+      this.render();
+    }
   }
 
   fit() {
@@ -218,6 +229,7 @@ export class Editor {
     const z = Math.min((this.w - pad * 2) / c.w, (this.h - pad * 2) / c.h, 1);
     this.setZoom(Math.max(0.02, z), true);
     this.fitted = true;
+    this.autoFit = true;
   }
 
   setZoom(z: number, centerDoc = false, at?: Pt) {
@@ -226,6 +238,7 @@ export class Editor {
       const c = this.doc.crop;
       this.view = { zoom: z, x: this.w / 2 - (c.x + c.w / 2) * z, y: this.h / 2 - (c.y + c.h / 2) * z };
     } else {
+      this.autoFit = false;
       const p = at ?? { x: this.w / 2, y: this.h / 2 };
       const d = this.toDoc(p);
       this.view.zoom = z;
@@ -579,6 +592,7 @@ export class Editor {
         this.setZoom(this.view.zoom * factor, false, p);
       } else {
         const k = e.deltaMode === 1 ? 20 : 1;
+        this.autoFit = false;
         this.view.x -= (e.shiftKey ? e.deltaY : e.deltaX) * k;
         this.view.y -= (e.shiftKey ? 0 : e.deltaY) * k;
         this.positionTextEditor();
@@ -595,7 +609,7 @@ export class Editor {
   private pointerDown(sp: Pt, e: PointerEvent) {
     if (this.textEditor) { this.finishTextEdit(); if (this.tool === 'text') return; }
     const p = this.toDoc(sp);
-    if (e.button === 1 || this.spaceDown || e.button === 2 && false) {
+    if (e.button === 1 || e.button === 2 || this.spaceDown) { // middle / right drag or Space+drag pans
       this.drag = { kind: 'pan', sx: sp.x, sy: sp.y, vx: this.view.x, vy: this.view.y };
       this.updateCursor();
       return;
@@ -715,6 +729,7 @@ export class Editor {
     }
     switch (d.kind) {
       case 'pan':
+        this.autoFit = false;
         this.view.x = d.vx + sp.x - d.sx;
         this.view.y = d.vy + sp.y - d.sy;
         this.positionTextEditor();

@@ -1,3 +1,9 @@
+// Apply the saved theme before anything renders (no flash).
+try {
+  const t = JSON.parse(localStorage.getItem('snapnote.theme') || '"system"');
+  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+} catch { /* ignore */ }
+
 import { isTauri } from './platform';
 
 if (isTauri) {

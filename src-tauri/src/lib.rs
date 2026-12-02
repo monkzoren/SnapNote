@@ -64,6 +64,43 @@ fn close_main(app: AppHandle) {
     }
 }
 
+/// Make Print Screen open SnapNote instead of Windows' Snipping Tool.
+/// On Windows this turns off "Use the Print screen key to open screen capture"
+/// for the current user (the same switch as in Settings > Accessibility > Keyboard).
+#[tauri::command]
+fn use_print_screen(app: AppHandle, state: tauri::State<'_, SettingsState>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ok = std::process::Command::new("reg")
+            .args([
+                "add",
+                r"HKCU\Control Panel\Keyboard",
+                "/v",
+                "PrintScreenKeyForSnippingEnabled",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "0",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| e.to_string())?
+            .success();
+        if !ok {
+            return Err("Could not change the Windows Print Screen setting".into());
+        }
+    }
+    {
+        let mut s = state.0.lock().unwrap();
+        s.hotkey = "PrintScreen".into();
+        settings::save(&app, &s)?;
+    }
+    register_hotkey(&app, "PrintScreen")
+}
+
 /// Front-end errors end up in the terminal / log for diagnostics.
 #[tauri::command]
 fn js_log(level: String, msg: String) {
@@ -170,6 +207,7 @@ pub fn run() {
             set_settings,
             close_main,
             js_log,
+            use_print_screen,
             quit,
             capture::start_capture,
             capture::overlay_info,

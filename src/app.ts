@@ -111,7 +111,7 @@ export async function startApp(p: Platform) {
     $('#hint').innerHTML = hintFor(editor.tool);
   }
 
-  editor.onChange = () => { refreshPanels(); refreshChrome(); refreshContext(); scheduleSave(); };
+  editor.onChange = () => { refreshPanels(); refreshChrome(); refreshContext(); scheduleSave(); scheduleAutoCopy(); };
   editor.onSelection = () => { refreshPanels(); refreshContext(); };
   editor.onLoad = () => { refreshPanels(); refreshChrome(); refreshContext(); };
   editor.onTool = () => refreshTools();
@@ -341,6 +341,21 @@ export async function startApp(p: Platform) {
     } catch (e) { toast(`Copy failed: ${e}`, 'err'); }
   }
 
+  // Keep the clipboard in sync with the annotated image: annotate, then just paste.
+  let autoCopyTimer = 0;
+  function scheduleAutoCopy() {
+    if (!info.settings.autoCopy || !p.native || doc.kind !== 'image' || editor.isEmpty()) return;
+    clearTimeout(autoCopyTimer);
+    autoCopyTimer = window.setTimeout(async () => {
+      if (editor.isEditingText) { scheduleAutoCopy(); return; }
+      await assets.whenLoaded(doc);
+      try {
+        await p.copyImage(renderToCanvas(doc, assets));
+        flashCopy();
+      } catch (e) { console.warn('auto-copy failed', e); }
+    }, 350);
+  }
+
   function flashCopy() {
     const b = $('#btn-copy');
     b.classList.add('done');
@@ -420,6 +435,7 @@ export async function startApp(p: Platform) {
   $('#zoom-in').addEventListener('click', () => editor.setZoom(editor.view.zoom * 1.25));
   $('#zoom-out').addEventListener('click', () => editor.setZoom(editor.view.zoom / 1.25));
   $('#zoom-val').addEventListener('click', () => editor.fit());
+  $('#zoom-fit').addEventListener('click', () => editor.fit());
   $('#strip-prev').addEventListener('click', () => strip.page(-1));
   $('#strip-next').addEventListener('click', () => strip.page(1));
   $('#copy-text').addEventListener('click', () => void copyText());
@@ -537,10 +553,15 @@ export async function startApp(p: Platform) {
           <button class="pill-btn" data-act="default">Use default</button>
           <label class="check"><input type="checkbox" id="migrate" checked> Copy existing snaps to the new folder</label></div>` : ''}
       </section>
+      <section>
+        <h3>Appearance</h3>
+        <div class="field"><span>Theme</span><div class="seg" id="theme">${(['system', 'light', 'dark'] as const).map(t => `<button data-theme="${t}" class="${theme() === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div></div>
+      </section>
       ${p.native ? `<section>
         <h3>Capture</h3>
         <div class="field"><span>Global shortcut</span><input id="hotkey" value="${esc(s.hotkey)}" placeholder="Press keys…" readonly><small class="muted">Click, then press a combination. Works while SnapNote runs in the tray.</small></div>
-        <label class="check"><input type="checkbox" id="autocopy" ${s.autoCopy ? 'checked' : ''}> Copy new captures to the clipboard automatically</label>
+        ${isWindows && s.hotkey !== 'PrintScreen' ? `<div class="row ps-row"><button class="pill-btn" data-act="printscreen">Use Print Screen for SnapNote</button><small class="muted">Turns off Windows' “Use the Print screen key to open screen capture” for your account.</small></div>` : ''}
+        <label class="check"><input type="checkbox" id="autocopy" ${s.autoCopy ? 'checked' : ''}> Keep the clipboard up to date – copy every capture and every edit automatically</label>
         <label class="check"><input type="checkbox" id="tray" ${s.closeToTray ? 'checked' : ''}> Keep running in the tray when the window is closed</label>
       </section>` : ''}
       <section>
@@ -552,7 +573,7 @@ export async function startApp(p: Platform) {
     const close = () => m.classList.remove('open');
     m.onclick = async e => {
       if (e.target === m) return close();
-      const b = (e.target as HTMLElement).closest('[data-act],[data-path]') as HTMLElement | null;
+      const b = (e.target as HTMLElement).closest('[data-act],[data-path],button[data-theme]') as HTMLElement | null;
       if (!b) return;
       const migrate = ($('#migrate') as HTMLInputElement | null)?.checked ?? true;
       const switchTo = async (path: string) => {
@@ -566,6 +587,12 @@ export async function startApp(p: Platform) {
           void openSettings();
         } catch (err) { toast(String(err), 'err'); }
       };
+      if (b.dataset.theme) { setTheme(b.dataset.theme as Theme); void openSettings(); return; }
+      if (b.dataset.act === 'printscreen') {
+        try { await p.usePrintScreen(); info = await p.libraryInfo(); toast('Print Screen now opens SnapNote'); void openSettings(); }
+        catch (err) { toast(String(err), 'err'); }
+        return;
+      }
       if (b.dataset.act === 'close') close();
       else if (b.dataset.path) await switchTo(b.dataset.path);
       else if (b.dataset.act === 'pick') { const f = await p.pickFolder(); if (f) await switchTo(f); }
@@ -579,7 +606,7 @@ export async function startApp(p: Platform) {
         autoCopy: ($('#autocopy') as HTMLInputElement).checked,
         closeToTray: ($('#tray') as HTMLInputElement).checked,
       };
-      try { await p.setSettings(next); info.settings = next; toast('Settings saved'); } catch (err) { toast(String(err), 'err'); }
+      try { await p.setSettings(next); info.settings = { ...next, libraryDir: info.settings.libraryDir }; toast('Settings saved'); } catch (err) { toast(String(err), 'err'); }
     };
     if (p.native) {
       const hk = $('#hotkey') as HTMLInputElement;
@@ -678,6 +705,7 @@ export async function startApp(p: Platform) {
   window.addEventListener('keyup', e => { if (e.key === ' ') editor.setSpace(false); });
   window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => editor.readColors());
+  window.addEventListener('snapnote-theme', () => editor.readColors());
 
   // ------------------------------------------------------------------ boot
   refreshLists();
@@ -692,11 +720,21 @@ export async function startApp(p: Platform) {
   if (!p.native) (window as any).__snapnote = { editor, platform: p, capture, copyText, openNote, get doc() { return doc; } };
 }
 
+type Theme = 'system' | 'light' | 'dark';
+const isWindows = /Windows/.test(navigator.userAgent);
+function theme(): Theme { return load<Theme>('theme', 'system'); }
+function setTheme(t: Theme) {
+  store('theme', t);
+  if (t === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  window.dispatchEvent(new Event('snapnote-theme'));
+}
+
 function hintFor(t: Tool): string {
   const m = `<kbd>${MOD}</kbd>`;
   const common = `<kbd>[</kbd> <kbd>]</kbd> size · <kbd>1</kbd>–<kbd>0</kbd> opacity · <kbd>Space</kbd> pan · <kbd>Tab</kbd> focus mode`;
   const map: Partial<Record<Tool, string>> = {
-    select: `Drag to move · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>]</kbd> bring forward`,
+    select: `Drag to move · Right-drag or <kbd>Space</kbd>+drag to pan · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>]</kbd> bring forward`,
     crop: 'Drag the edges or draw a new area · <kbd>Enter</kbd> apply · <kbd>Esc</kbd> done',
     arrow: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
     line: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
@@ -774,7 +812,7 @@ function shell(p: Platform): string {
         <div id="canvas-host"></div>
         <div id="video-view"></div>
         <div class="ctxbar" id="ctxbar"></div>
-        <div class="empty">
+        <div class="empty-state">
           <div class="empty-card">
             <div class="empty-icon">${icon('camera', 30)}</div>
             <h1>Capture something</h1>
@@ -788,6 +826,7 @@ function shell(p: Platform): string {
           <button id="zoom-out" title="Zoom out (${MOD}+−)">${icon('minus', 16)}</button>
           <button id="zoom-val" title="Fit (${MOD}+0)">100%</button>
           <button id="zoom-in" title="Zoom in (${MOD}++)">${icon('plus', 16)}</button>
+          <button id="zoom-fit" title="Fit to window (${MOD}+0)">${icon('fit', 15)}</button>
         </div>
         <div class="marker-pop" id="marker-pop"><span class="lnum">1</span><textarea rows="1" placeholder="What should change here?"></textarea><kbd>Enter</kbd></div>
         <div class="edge-hint right"></div>

@@ -64,6 +64,8 @@ export interface Platform {
   setLibraryDir(path: string, migrate: boolean): Promise<Entry[]>;
   pickFolder(): Promise<string | null>;
   setSettings(s: Settings): Promise<void>;
+  /** Bind Print Screen to SnapNote (turns off Windows' own Print Screen → Snipping Tool). */
+  usePrintScreen(): Promise<void>;
   win: {
     minimize(): void; toggleMaximize(): void; close(): void; show(): void; startDrag(): void;
   };
@@ -129,6 +131,7 @@ async function tauriPlatform(): Promise<Platform> {
     },
     pickFolder: () => invoke('pick_folder'),
     setSettings: settings => invoke('set_settings', { settings }),
+    usePrintScreen: () => invoke('use_print_screen'),
     win: {
       minimize: () => void w.minimize(),
       toggleMaximize: () => void w.toggleMaximize(),
@@ -242,6 +245,7 @@ async function browserPlatform(): Promise<Platform> {
     async setLibraryDir() { return this.listNotes(); },
     async pickFolder() { return null; },
     async setSettings(s) { Object.assign(settings, s); },
+    async usePrintScreen() {},
     win: { minimize() {}, toggleMaximize() {}, close() {}, show() {}, startDrag() {} },
     // extra, browser-only helper used by startCapture and tests
     async injectCapture(c: HTMLCanvasElement, target: { noteId: string; append: boolean }) {

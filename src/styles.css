@@ -23,8 +23,9 @@
   --font: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   color-scheme: dark;
 }
+/* Theme: follows the OS unless the user picked one in Settings (data-theme on <html>). */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme=dark]) {
     --bg: #f6f6f9;
     --stage: #e9e9ef;
     --panel: #ffffff;
@@ -39,6 +40,21 @@
     --accent-soft: rgba(124, 92, 255, 0.12);
     color-scheme: light;
   }
+}
+:root[data-theme=light] {
+  --bg: #f6f6f9;
+  --stage: #e9e9ef;
+  --panel: #ffffff;
+  --panel-2: #f1f1f6;
+  --hover: rgba(20, 20, 40, 0.06);
+  --line: rgba(20, 20, 40, 0.08);
+  --line-2: rgba(20, 20, 40, 0.14);
+  --text: #18181f;
+  --text-2: #5b5c6b;
+  --text-3: #8b8c9a;
+  --shadow: 0 12px 40px rgba(20, 20, 40, 0.16), 0 2px 8px rgba(20, 20, 40, 0.08);
+  --accent-soft: rgba(124, 92, 255, 0.12);
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -175,17 +191,17 @@ kbd {
 #video-view video { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: var(--shadow); background: #000; }
 .is-video .rail #rail-tools { opacity: 0.3; pointer-events: none; }
 
-.empty { position: absolute; inset: 0; display: none; place-items: center; }
-.is-empty .empty { display: grid; }
+.empty-state { position: absolute; inset: 0; display: none; place-items: center; }
+.is-empty .empty-state { display: grid; }
 .is-empty .zoom, .is-empty .hint { display: none; }
 .empty-card { text-align: center; max-width: 380px; padding: 24px; }
 .empty-icon {
   width: 64px; height: 64px; border-radius: 18px; margin: 0 auto 16px; display: grid; place-items: center;
   background: var(--accent-soft); color: var(--accent);
 }
-.empty h1 { font-size: 20px; font-weight: 650; margin: 0 0 6px; letter-spacing: -0.01em; }
-.empty p { color: var(--text-2); margin: 0 0 18px; }
-.empty .muted { margin-top: 14px; }
+.empty-state h1 { font-size: 20px; font-weight: 650; margin: 0 0 6px; letter-spacing: -0.01em; }
+.empty-state p { color: var(--text-2); margin: 0 0 18px; }
+.empty-state .muted { margin-top: 14px; }
 
 .hint {
   position: absolute; left: 12px; bottom: 10px; max-width: calc(100% - 200px);
@@ -468,3 +484,7 @@ body.overlay-mode canvas { position: fixed; inset: 0; width: 100vw; height: 100v
   position: fixed; top: 66px; left: 50%; transform: translateX(-50%); padding: 5px 12px; border-radius: 8px;
   background: rgba(28, 29, 36, 0.8); color: #c8c8d2; font-size: 12px; pointer-events: none;
 }
+.ps-row { margin: 0 0 8px 152px; gap: 10px; }
+.ps-row small { flex: 1; min-width: 200px; font-size: 11.5px; }
+.field .seg { justify-self: start; }
+.ann-list li.empty { display: block; }

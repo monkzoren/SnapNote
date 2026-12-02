@@ -1,4 +1,13 @@
-First release of SnapNote: capture, annotate, share.
+SnapNote 0.1.1
+
+## What's new in 0.1.1
+- Theme setting: System / Light / Dark
+- Clipboard stays up to date: every edit re-copies the annotated image (toggle in Settings)
+- "Use Print Screen for SnapNote" button in Settings (Windows)
+- The image stays centred when the window or panels resize; new Fit button; right-drag pans
+- Fixed overlapping hint text and the empty history strip
+
+
 
 ## Downloads
 - **Windows:** `SnapNote-portable.exe` (just run it), or the `-setup.exe` / `.msi` installer. Needs the WebView2 runtime, which ships with Windows 10/11.
