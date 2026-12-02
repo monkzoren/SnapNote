@@ -151,9 +151,32 @@ const measureCtx = document.createElement('canvas').getContext('2d')!;
 export function textFont(size: number, weight = 500) {
   return `${weight} ${size}px ${FONT_STACK}`;
 }
-export function measureText(text: string, size: number, weight = 500) {
+/** Greedy word wrap; words longer than the line are broken by character. */
+function wrapParagraph(p: string, maxW: number): string[] {
+  const width = (t: string) => measureCtx.measureText(t).width;
+  if (!p || width(p) <= maxW) return [p];
+  const out: string[] = [];
+  let line = '';
+  for (const tok of p.split(/(\s+)/)) {
+    if (!tok) continue;
+    if (width(line + tok) <= maxW) { line += tok; continue; }
+    if (/^\s+$/.test(tok)) { out.push(line.trimEnd()); line = ''; continue; }
+    if (line.trim()) out.push(line.trimEnd());
+    line = '';
+    if (width(tok) <= maxW) { line = tok; continue; }
+    for (const ch of tok) {
+      if (line && width(line + ch) > maxW) { out.push(line); line = ''; }
+      line += ch;
+    }
+  }
+  if (line.trim() || !out.length) out.push(line.trimEnd());
+  return out;
+}
+
+export function measureText(text: string, size: number, weight = 500, maxW?: number) {
   measureCtx.font = textFont(size, weight);
-  const lines = text.split('\n');
+  let lines = text.split('\n');
+  if (maxW && maxW > 0) lines = lines.flatMap(l => wrapParagraph(l, maxW));
   let w = 0;
   for (const l of lines) w = Math.max(w, measureCtx.measureText(l || ' ').width);
   return { w, h: lines.length * size * 1.3, lines };
@@ -161,8 +184,13 @@ export function measureText(text: string, size: number, weight = 500) {
 
 export const TEXT_PAD = 0.45; // × font size, padding when text has a background
 
+function textLayout(s: TextShape) {
+  const pad = s.bg ? s.size * TEXT_PAD : 0;
+  return measureText(s.text || ' ', s.size, 500, s.maxW ? Math.max(s.size, s.maxW - pad * 2) : undefined);
+}
+
 export function textBox(s: TextShape) {
-  const m = measureText(s.text || ' ', s.size);
+  const m = textLayout(s);
   const pad = s.bg ? s.size * TEXT_PAD : 0;
   return { w: m.w + pad * 2, h: m.h + pad * 2 - (s.bg ? s.size * 0.1 : 0) };
 }
@@ -189,7 +217,7 @@ function drawText(ctx: CanvasRenderingContext2D, s: TextShape) {
     ctx.translate(s.x, s.y);
     ctx.scale(sx, sx);
     const pad = s.bg ? s.size * TEXT_PAD : 0;
-    const m = measureText(s.text || ' ', s.size);
+    const m = textLayout(s);
     if (s.bg) {
       ctx.shadowColor = 'rgba(0,0,0,0.25)';
       ctx.shadowBlur = s.size * 0.5;
@@ -211,7 +239,7 @@ export function markerGeom(s: MarkerShape) {
   const fs = Math.round(s.size * 0.6);
   const label = s.text.trim();
   if (!label) return { r, fs, pill: null as null | Rect, lines: [] as string[] };
-  const m = measureText(label, fs, 500);
+  const m = measureText(label, fs, 500, s.maxW);
   const padL = s.size * 0.32, padR = s.size * 0.5;
   const ph = Math.max(s.size + padL * 0.9, m.h + s.size * 0.45);
   const pill = { x: s.x - r - padL * 0.6, y: s.y - ph / 2, w: s.size + padL * 0.6 + padL + m.w + padR, h: ph };

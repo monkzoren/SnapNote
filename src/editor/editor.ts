@@ -2,7 +2,7 @@ import {
   Doc, Shape, Tool, Pt, Rect, FramedShape, MarkerShape, LineShape, StrokeShape, TextShape,
   ImageShape, isFramed, uid, union, imageBounds, markersInOrder, TYPE_LABEL,
 } from './doc';
-import { Assets, drawDoc, markerGeom, textBox, rotatedAABB, FONT_STACK, TEXT_PAD, contrastOn } from './render';
+import { Assets, drawDoc, markerGeom, textBox, measureText, rotatedAABB, FONT_STACK, TEXT_PAD, contrastOn } from './render';
 
 export interface ToolStyle {
   color: string;
@@ -167,10 +167,34 @@ export class Editor {
     this.onChange();
   }
   commit() {
+    this.relayout();
     this.history.push(this.snapshot());
     this.onChange();
     this.requestRender();
   }
+  /**
+   * Text boxes and marker labels wrap so they never run past the right edge
+   * of the canvas (and text never past a width the user set with the side handles).
+   */
+  relayout(only?: Shape) {
+    const right = this.doc.crop.x + this.doc.crop.w - Math.max(6, this.doc.crop.w * 0.01);
+    for (const s of only ? [only] : this.doc.shapes) {
+      if (s.type === 'text') this.layoutText(s, right);
+      else if (s.type === 'marker') {
+        const start = s.x + s.size / 2 + s.size * 0.32;
+        s.maxW = Math.max(s.size * 2.5, right - start - s.size * 0.5);
+      }
+    }
+  }
+
+  private layoutText(s: TextShape, right = this.doc.crop.x + this.doc.crop.w - Math.max(6, this.doc.crop.w * 0.01)) {
+    const room = right - s.x;
+    const limit = Math.min(s.wrap || Infinity, room);
+    s.maxW = Math.max(s.size * 3, limit);
+    const b = textBox(s);
+    s.w = b.w; s.h = b.h;
+  }
+
   undo() { this.finishTextEdit(); const s = this.history.undo(); if (s) this.restore(s); }
   redo() { this.finishTextEdit(); const s = this.history.redo(); if (s) this.restore(s); }
   get canUndo() { return this.history.canUndo; }
@@ -324,10 +348,11 @@ export class Editor {
 
   private resizeText(s: TextShape, size: number) {
     const c = center(s);
+    if (s.wrap) s.wrap *= size / s.size;
     s.size = size;
-    const b = textBox(s);
-    s.w = b.w; s.h = b.h;
+    this.layoutText(s);
     s.x = c.x - s.w / 2; s.y = c.y - s.h / 2;
+    this.layoutText(s);
   }
 
   // ------------------------------------------------------------ layer ops
@@ -393,6 +418,7 @@ export class Editor {
     if (!s) return;
     Object.assign(s, patch);
     if (s.type === 'text' && ('text' in patch || 'size' in patch || 'bg' in patch)) this.resizeText(s, s.size);
+    this.relayout(s);
     commit ? this.commit() : this.requestRender();
   }
 
@@ -440,9 +466,7 @@ export class Editor {
     this.host.appendChild(ta);
     const sync = () => {
       s.text = ta.value;
-      const c = { x: s.x, y: s.y };
-      const b = textBox(s);
-      s.w = b.w; s.h = b.h; s.x = c.x; s.y = c.y;
+      this.layoutText(s);
       this.positionTextEditor();
       this.requestRender();
     };
@@ -454,7 +478,8 @@ export class Editor {
     ta.addEventListener('blur', () => this.finishTextEdit());
     this.positionTextEditor();
     this.requestRender();
-    requestAnimationFrame(() => { ta.focus(); ta.select(); });
+    ta.focus(); // focus now so the very first keystroke lands in the text
+    ta.select();
   }
 
   private positionTextEditor() {
@@ -464,9 +489,13 @@ export class Editor {
     const z = this.view.zoom;
     const p = this.toScreen({ x: s.x, y: s.y });
     const pad = s.bg ? s.size * TEXT_PAD : 0;
+    // Match the canvas wrap width exactly so editing looks like the result.
+    const natural = measureText(s.text || ' ', s.size).w + pad * 2;
+    const wraps = !!s.maxW && natural > s.maxW;
+    const boxW = wraps ? s.maxW! : Math.max(natural, s.size);
     Object.assign(ta.style, {
       left: `${p.x}px`, top: `${p.y}px`,
-      width: `${Math.max(s.w, s.size) * z + 8}px`, height: `${s.h * z + 4}px`,
+      width: `${boxW * z + (wraps ? 0.5 : 8)}px`, height: `${s.h * z + 4}px`,
       font: `500 ${s.size * z}px ${FONT_STACK}`,
       lineHeight: `${s.size * 1.3 * z}px`,
       padding: `${pad * z - s.size * 0.05 * z}px ${pad * z}px`,
@@ -532,10 +561,11 @@ export class Editor {
     const out: { h: Handle; p: Pt }[] = [];
     const c = center(s);
     const z = this.view.zoom;
-    const corners = s.type === 'text';
+    const corners = false; // text: corners scale the font, sides set the wrap width
     for (const hy of [-1, 0, 1] as const) for (const hx of [-1, 0, 1] as const) {
       if (!hx && !hy) continue;
       if (corners && (!hx || !hy)) continue;
+      if (s.type === 'text' && !hx) continue;
       const lp = rot({ x: (hx * s.w) / 2, y: (hy * s.h) / 2 }, s.rot);
       out.push({ h: { kind: 'resize', hx, hy }, p: this.toScreen({ x: c.x + lp.x, y: c.y + lp.y }) });
     }
@@ -564,6 +594,9 @@ export class Editor {
       const r = cv.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
+    // We manage focus ourselves; the default mousedown focus would steal it
+    // back from a text box that was just opened.
+    cv.addEventListener('mousedown', e => e.preventDefault());
     cv.addEventListener('pointerdown', e => {
       cv.focus();
       cv.setPointerCapture(e.pointerId);
@@ -778,6 +811,7 @@ export class Editor {
         break;
       }
     }
+    if (d.kind === 'move' || d.kind === 'handle' || d.kind === 'crop') this.relayout();
     this.requestRender();
   }
 
@@ -840,6 +874,17 @@ export class Editor {
     }
     const { hx, hy } = d.handle;
     const lp = rot({ x: p.x - c0.x, y: p.y - c0.y }, -o.rot);
+    if (s.type === 'text' && o.type === 'text' && !hy) {
+      // Side handle: set the wrap width, keep the opposite edge and the top in place.
+      const w = Math.max(s.size * 3, hx > 0 ? lp.x + o.w / 2 : o.w / 2 - lp.x);
+      s.wrap = w;
+      if (hx < 0) s.x = o.x + o.w - w; // approximate while unrotated; refined below
+      this.layoutText(s);
+      const lc = rot({ x: hx > 0 ? -o.w / 2 + s.w / 2 : o.w / 2 - s.w / 2, y: -o.h / 2 + s.h / 2 }, o.rot);
+      s.x = c0.x + lc.x - s.w / 2; s.y = c0.y + lc.y - s.h / 2;
+      this.layoutText(s);
+      return;
+    }
     let x0 = -o.w / 2, x1 = o.w / 2, y0 = -o.h / 2, y1 = o.h / 2;
     if (hx > 0) x1 = lp.x; if (hx < 0) x0 = lp.x;
     if (hy > 0) y1 = lp.y; if (hy < 0) y0 = lp.y;
@@ -859,9 +904,10 @@ export class Editor {
     const lc = rot({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 }, o.rot);
     const cx = c0.x + lc.x, cy = c0.y + lc.y;
     if (s.type === 'text' && o.type === 'text') {
-      s.size = Math.max(4, o.size * (w / o.w));
-      const b = textBox(s);
-      s.w = b.w; s.h = b.h;
+      const k = w / o.w;
+      s.size = Math.max(4, o.size * k);
+      if (o.wrap) s.wrap = o.wrap * k;
+      this.layoutText(s);
     } else {
       s.w = w; s.h = h;
     }

@@ -1,6 +1,11 @@
-SnapNote 0.1.2
+SnapNote 0.1.3
 
-## What's new in 0.1.2 – replaces Snipping Tool
+## What's new in 0.1.3
+- **Text wraps automatically** at the right edge of the canvas – for text boxes and numbered-marker labels. Move it and it re-wraps live.
+- **Set a text box's width** with its left/right handles (corners still scale the font)
+- Fixed: the first keystroke in a new text box could be lost
+
+## 0.1.2 – replaces Snipping Tool
 - **Win+Shift+S and Print Screen open SnapNote** (Windows). Nothing on your system is changed: quit SnapNote or untick the setting and they open Snipping Tool again.
 - **Starts with Windows**, quietly in the tray, so the shortcuts always work
 - **Quick snips**: optionally just copy + keep in history without opening the editor, like Snipping Tool

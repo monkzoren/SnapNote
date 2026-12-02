@@ -28,10 +28,16 @@ export interface HighlightShape extends StrokeBase { type: 'highlight' }
 export type StrokeShape = BrushShape | HighlightShape;
 export interface TextShape extends Framed {
   type: 'text'; text: string; color: string; size: number; bg: boolean;
+  /** Width set by the user with the side handles (doc units), 0 = auto. */
+  wrap?: number;
+  /** Effective wrap width (user width and/or the canvas edge), maintained by the editor. */
+  maxW?: number;
 }
 /** Numbered marker; (x,y) is the circle centre. `seq` orders markers; number = rank. */
 export interface MarkerShape extends Base {
   type: 'marker'; x: number; y: number; size: number; color: string; text: string; seq: number;
+  /** Max label text width so the pill stays inside the canvas, maintained by the editor. */
+  maxW?: number;
 }
 interface LineBase extends Base { x1: number; y1: number; x2: number; y2: number; color: string; width: number }
 export interface StraightLineShape extends LineBase { type: 'line' }
