@@ -122,6 +122,7 @@ jobs:
           plat() {  # <glob> -> {signature,url} or nothing
             f=$(ls dist/$1 2>/dev/null | grep -v '\.sig$' | head -1)
             [ -n "$f" ] && [ -f "$f.sig" ] && jq -n --arg s "$(cat "$f.sig")" --arg u "$BASE/$(basename "$f")" '{signature: $s, url: $u}'
+            return 0
           }
           win=$(plat '*-setup.exe'); mac=$(plat '*.app.tar.gz'); lin=$(plat '*.AppImage')
           if [ -z "$win$mac$lin" ]; then echo "No updater signatures – skipping latest.json"; exit 0; fi

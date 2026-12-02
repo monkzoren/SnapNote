@@ -78,17 +78,46 @@ fn valid_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Atomic-ish write that copes with cloud-sync folders; retries briefly because
+/// sync clients often lock a file for a moment while uploading it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut last = None;
+    for attempt in 0..4 {
+        match write_once(path, bytes) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150 * (attempt + 1)));
+    }
+    Err(last.unwrap())
+}
+
+fn write_once(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp~");
+    // Unique temp name so concurrent writes of the same file never collide.
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all().ok();
     }
-    fs::rename(&tmp, path)
+    if fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    // Some sync drives (Google Drive for desktop, some network shares) refuse to
+    // replace an existing file by renaming. Fall back step by step.
+    let _ = fs::remove_file(path);
+    if fs::rename(&tmp, path).is_ok() {
+        return Ok(());
+    }
+    let res = fs::write(path, bytes);
+    let _ = fs::remove_file(&tmp);
+    res
 }
 
 pub fn write_png(path: &Path, img: &image::RgbaImage) -> Result<(), String> {

@@ -3,6 +3,9 @@ SnapNote 0.1.5
 ## What's new in 0.1.5
 - **Auto-updates**: SnapNote checks GitHub for new releases at startup and every 6 hours. An "Update" button appears in the top bar – one click downloads, verifies and installs it, then restarts. Settings → Updates has "Check for updates" and an on/off switch.
 - **Drag to reorder layers** in the Layers panel (now works on Windows), and drag a number badge in Annotations to renumber notes
+- Fixed: **Tab (focus mode)** hid the canvas – it now keeps the canvas and tucks the panels away (move to an edge to show them)
+- Fixed: **bring forward / send backward** and **[ ] size** didn't work on keyboard layouts where [ ] need AltGr. New layout-independent shortcuts: **Ctrl+↑ / Ctrl+↓** (Shift: to front / back)
+- Fixed: saving into **Google Drive / synced folders** could fail ("Save failed"); writes now retry and fall back, and the real error is shown if it still fails
 - Install this version manually once; future versions update in-app.
 
 ## 0.1.4

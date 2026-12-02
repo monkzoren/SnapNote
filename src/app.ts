@@ -165,7 +165,7 @@ export async function startApp(p: Platform) {
     } catch (e) {
       console.error(e);
       setSync('error');
-      toast('Could not save – check the library folder', 'err');
+      toast(`Could not save: ${String(e).replace(/^Error: /, '')}`, 'err');
     }
   }
 
@@ -495,10 +495,17 @@ export async function startApp(p: Platform) {
   // ------------------------------------------------------------------ auto-hide panels
   const pins = load<Record<string, boolean>>('pins', { side: false, history: false });
   function applyPins() {
-    side.classList.toggle('pinned', !!pins.side);
-    historyPanel.classList.toggle('pinned', !!pins.history);
+    // Focus mode tucks pinned panels away too (they still slide in at the edges).
+    const zen = document.body.classList.contains('zen');
+    side.classList.toggle('pinned', !!pins.side && !zen);
+    historyPanel.classList.toggle('pinned', !!pins.history && !zen);
     $('#btn-layers').classList.toggle('on', !!pins.side);
     $$('.pin').forEach(b => b.classList.toggle('on', !!pins[b.dataset.pin!]));
+  }
+  function toggleFocusMode() {
+    const on = document.body.classList.toggle('zen');
+    applyPins();
+    toast(on ? 'Focus mode – move to an edge to show panels · Tab to exit' : 'Focus mode off');
   }
   function togglePin(panel: HTMLElement, key: string) {
     pins[key] = !pins[key];
@@ -687,11 +694,16 @@ export async function startApp(p: Platform) {
 
   // ------------------------------------------------------------------ keyboard
   window.addEventListener('keydown', e => {
-    const t = e.target as HTMLElement;
+    const t = e.target instanceof HTMLElement ? e.target : document.body;
     if (t.closest('input,textarea,select') || editor.isEditingText) return;
     if ($('#settings').classList.contains('open')) return;
-    const mod = e.ctrlKey || e.metaKey;
+    // AltGr (reported as Ctrl+Alt on Windows) types [ ] on many European layouts.
+    const altGr = e.getModifierState?.('AltGraph') || (e.ctrlKey && e.altKey && /^[[\]{}]$/.test(e.key));
+    const mod = (e.ctrlKey || e.metaKey) && !altGr;
     const k = e.key.toLowerCase();
+    // Match brackets by character so every keyboard layout works.
+    const fwd = e.key === ']' || e.key === '}' || (!altGr && e.code === 'BracketRight' && mod);
+    const back = e.key === '[' || e.key === '{' || (!altGr && e.code === 'BracketLeft' && mod);
     if (document.body.classList.contains('show-gallery')) {
       if (e.key === 'Escape') showGallery(false);
       if (mod && k === 'f') { e.preventDefault(); gallery.focusSearch(); }
@@ -716,16 +728,16 @@ export async function startApp(p: Platform) {
       else if (k === '1') editor.setZoom(1);
       else if (k === '=' || k === '+') editor.setZoom(editor.view.zoom * 1.25);
       else if (k === '-') editor.setZoom(editor.view.zoom / 1.25);
-      else if (e.code === 'BracketRight') editor.reorder(e.shiftKey ? 'top' : 'up');
-      else if (e.code === 'BracketLeft') editor.reorder(e.shiftKey ? 'bottom' : 'down');
+      else if (fwd || e.key === 'ArrowUp') editor.reorder(e.shiftKey ? 'top' : 'up');
+      else if (back || e.key === 'ArrowDown') editor.reorder(e.shiftKey ? 'bottom' : 'down');
       else if (k === 'v') return; // paste handled by paste event
       else return;
       if (handled) e.preventDefault();
       return;
     }
+    if (fwd) { e.preventDefault(); editor.stepSize(1, e.shiftKey); return; }
+    if (back) { e.preventDefault(); editor.stepSize(-1, e.shiftKey); return; }
     if (e.altKey) return;
-    if (e.code === 'BracketRight') { editor.stepSize(1, e.shiftKey); return; }
-    if (e.code === 'BracketLeft') { editor.stepSize(-1, e.shiftKey); return; }
     if (/^Digit[0-9]$/.test(e.code)) {
       const n = Number(e.code.slice(5));
       editor.setOpacity(n === 0 ? 1 : n / 10);
@@ -743,7 +755,7 @@ export async function startApp(p: Platform) {
         if (editor.tool === 'crop') { editor.setTool('select'); return; }
         { const s = editor.selected()[0]; if (s?.type === 'text') editor.startTextEdit(s); else if (s?.type === 'marker') openMarkerPopover(s, editor.toScreen(s)); }
         return;
-      case 'Tab': e.preventDefault(); document.body.classList.toggle('zen'); return;
+      case 'Tab': e.preventDefault(); toggleFocusMode(); return;
       case 'ArrowLeft': editor.nudge(e.shiftKey ? -10 : -1, 0); e.preventDefault(); return;
       case 'ArrowRight': editor.nudge(e.shiftKey ? 10 : 1, 0); e.preventDefault(); return;
       case 'ArrowUp': editor.nudge(0, e.shiftKey ? -10 : -1); e.preventDefault(); return;
@@ -787,7 +799,7 @@ function hintFor(t: Tool): string {
   const m = `<kbd>${MOD}</kbd>`;
   const common = `<kbd>[</kbd> <kbd>]</kbd> size · <kbd>1</kbd>–<kbd>0</kbd> opacity · <kbd>Space</kbd> pan · <kbd>Tab</kbd> focus mode`;
   const map: Partial<Record<Tool, string>> = {
-    select: `Drag to move · Right-drag or <kbd>Space</kbd>+drag to pan · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>]</kbd> bring forward`,
+    select: `Drag to move · Right-drag or <kbd>Space</kbd>+drag to pan · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>↑</kbd>/<kbd>↓</kbd> or ${m}<kbd>]</kbd>/<kbd>[</kbd> layer order`,
     crop: 'Drag the edges or draw a new area · <kbd>Enter</kbd> apply · <kbd>Esc</kbd> done',
     arrow: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
     line: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
@@ -809,7 +821,7 @@ function shortcutTable(): string {
     [`${MOD}+S`, 'Save as'], [`${MOD}+V`, 'Paste image'], [`${MOD}+Z / ${MOD}+Shift+Z`, 'Undo / redo'],
     ...TOOLS.map(t => [t.key, t.label] as [string, string]),
     ['[ / ]', 'Size − / + (Shift: bigger steps)'], ['1 … 9, 0', 'Opacity 10% … 100%'],
-    [`${MOD}+J`, 'Duplicate layer'], [`${MOD}+] / [`, 'Bring forward / send backward'],
+    [`${MOD}+J`, 'Duplicate layer'], [`${MOD}+↑ / ↓  or  ${MOD}+] / [`, 'Bring forward / send backward (Shift: front / back)'],
     ['Space + drag', 'Pan'], [`${MOD}+wheel`, 'Zoom'], [`${MOD}+0 / ${MOD}+1`, 'Fit / 100%'],
     ['Tab', 'Focus mode (hide chrome)'], [`${MOD}+H`, 'History'],
   ];

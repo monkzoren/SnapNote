@@ -460,6 +460,7 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 .zen .rail::after { content: ''; position: absolute; left: 100%; top: 0; bottom: 0; width: 30px; }
 .zen .hint { opacity: 0; }
 .zen .body { grid-template-columns: 0 1fr auto; }
+.zen .stage { grid-column: 2; } /* the rail leaves the grid, keep the canvas in its column */
 
 @media (max-width: 1100px) {
   .tb span:not(.stack) { display: none; }
