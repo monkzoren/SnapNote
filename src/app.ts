@@ -11,6 +11,7 @@ import {
   renderLayers, bindLayers, renderAnnotations, bindAnnotations, renderContextBar, bindContextBar,
 } from './ui/panels';
 import { Recorder, posterFrame } from './recorder';
+import { checkForUpdate, currentVersion, type UpdateInfo } from './updater';
 
 const TOOLS: { id: Tool; key: string; label: string; icon: string }[] = [
   { id: 'select', key: 'V', label: 'Select & move', icon: 'select' },
@@ -566,6 +567,12 @@ export async function startApp(p: Platform) {
         <label class="check"><input type="checkbox" id="autocopy" ${s.autoCopy ? 'checked' : ''}> Keep the clipboard up to date – copy every capture and every edit automatically</label>
         <label class="check"><input type="checkbox" id="tray" ${s.closeToTray ? 'checked' : ''}> Keep running in the tray when the window is closed</label>
       </section>` : ''}
+      ${p.native ? `<section>
+        <h3>Updates</h3>
+        <div class="row"><span>SnapNote <b id="app-version"></b></span>
+          <button class="pill-btn" data-act="check-update">Check for updates</button></div>
+        <label class="check"><input type="checkbox" id="autoupdate" ${load('autoUpdate', true) ? 'checked' : ''}> Check for updates automatically</label>
+      </section>` : ''}
       <section>
         <h3>Keyboard shortcuts</h3>
         <div class="keys">${shortcutTable()}</div>
@@ -590,6 +597,7 @@ export async function startApp(p: Platform) {
         } catch (err) { toast(String(err), 'err'); }
       };
       if (b.dataset.theme) { setTheme(b.dataset.theme as Theme); void openSettings(); return; }
+      if (b.dataset.act === 'check-update') { void runUpdateCheck(true); return; }
       if (b.dataset.act === 'close') close();
       else if (b.dataset.path) await switchTo(b.dataset.path);
       else if (b.dataset.act === 'pick') { const f = await p.pickFolder(); if (f) await switchTo(f); }
@@ -623,6 +631,8 @@ export async function startApp(p: Platform) {
       $('#tray').addEventListener('change', () => void save());
       $('#winshifts')?.addEventListener('change', () => void save());
       $('#startos').addEventListener('change', () => void save());
+      $('#autoupdate').addEventListener('change', e => store('autoUpdate', (e.target as HTMLInputElement).checked));
+      void currentVersion().then(v => { $('#app-version').textContent = `v${v}`; });
       $('#openeditor').addEventListener('change', () => void save());
     }
     ($('.modal [data-act=close]') as HTMLElement).focus();
@@ -633,6 +643,46 @@ export async function startApp(p: Platform) {
     $('#cloud-name').textContent = c ? c.name : p.native ? 'Local folder' : 'Browser';
     $('#cloud-state').textContent = state === 'error' ? 'Save failed' : c ? 'Synced folder' : 'Not synced';
     $('#btn-cloud').classList.toggle('err', state === 'error');
+  }
+
+  // ------------------------------------------------------------------ updates
+  let pendingUpdate: UpdateInfo | null = null;
+  const pill = $<HTMLButtonElement>('#update-pill');
+  function renderUpdatePill() {
+    pill.hidden = !pendingUpdate;
+    if (!pendingUpdate) return;
+    const v = pendingUpdate.version;
+    pill.innerHTML = `${icon('save', 15)}<span>${pendingUpdate.install ? `Update to ${esc(v)} · restart` : `${esc(v)} available · download`}</span>`;
+    pill.title = pendingUpdate.install ? 'Download, install and restart SnapNote' : 'Open the download page on GitHub';
+  }
+  async function runUpdateCheck(manual: boolean) {
+    if (!p.native) return;
+    try {
+      pendingUpdate = await checkForUpdate();
+      renderUpdatePill();
+      if (manual) toast(pendingUpdate ? `SnapNote ${pendingUpdate.version} is available` : `You're up to date (v${await currentVersion()})`);
+    } catch (e) {
+      if (manual) toast(`Couldn't check for updates: ${e}`, 'err');
+    }
+  }
+  pill.addEventListener('click', async () => {
+    const u = pendingUpdate;
+    if (!u) return;
+    if (!u.install) { await p.openRepoPage(u.url); return; }
+    await flush();
+    pill.disabled = true;
+    try {
+      await u.install(pct => { pill.querySelector('span')!.textContent = `Updating… ${pct}%`; });
+    } catch (e) {
+      pill.disabled = false;
+      toast(`Update failed – opening the download page`, 'err');
+      renderUpdatePill();
+      await p.openRepoPage(u.url);
+    }
+  });
+  if (p.native && load('autoUpdate', true)) {
+    setTimeout(() => void runUpdateCheck(false), 8000);
+    setInterval(() => { if (load('autoUpdate', true)) void runUpdateCheck(false); }, 6 * 3600 * 1000);
   }
 
   // ------------------------------------------------------------------ keyboard
@@ -786,6 +836,7 @@ function shell(p: Platform): string {
         <button class="tb icon-only" id="btn-redo" title="Redo (${MOD}+Shift+Z)">${icon('redo', 18)}</button>
       </div>
       <div class="title-wrap" data-tauri-drag-region><input id="doc-title" spellcheck="false" placeholder="" aria-label="Snap title"></div>
+      <button class="update-pill" id="update-pill" hidden></button>
       <div class="group">
         <button class="tb sync" id="btn-cloud" title="Library & cloud sync">${icon('cloud', 20)}<span class="stack"><b id="cloud-name">Local</b><small id="cloud-state"></small></span></button>
         ${tb('btn-gallery', 'gallery', 'History', `All snaps (${MOD}+H)`)}

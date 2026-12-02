@@ -88,6 +88,16 @@ fn apply_autostart(app: &AppHandle, on: bool) {
     }
 }
 
+/// Opens this project's GitHub release page (update fallback when an update can't be installed in-app).
+#[tauri::command]
+fn open_release_page(app: AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !url.starts_with("https://github.com/monkzoren/SnapNote/") {
+        return Err("unexpected URL".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// Front-end errors end up in the terminal / log for diagnostics.
 #[tauri::command]
 fn js_log(level: String, msg: String) {
@@ -107,6 +117,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -205,6 +217,7 @@ pub fn run() {
             set_settings,
             close_main,
             js_log,
+            open_release_page,
             launched_hidden,
             quit,
             capture::start_capture,

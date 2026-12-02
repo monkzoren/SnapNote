@@ -486,3 +486,21 @@ body.overlay-mode canvas { position: fixed; inset: 0; width: 100vw; height: 100v
 }
 .field .seg { justify-self: start; }
 .ann-list li.empty { display: block; }
+
+/* update available */
+.update-pill {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; margin-right: 4px;
+  border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); white-space: nowrap;
+}
+.update-pill:hover { background: var(--accent); color: #fff; }
+.update-pill[hidden] { display: none; }
+
+/* pointer-based reordering */
+.layer, .ann-list li .lnum { touch-action: none; }
+.ann-list li .lnum { cursor: grab; }
+.reordering, .reordering * { cursor: grabbing !important; user-select: none; }
+.layer.dragging, .ann-list li.dragging {
+  position: relative; z-index: 2; opacity: 0.95; background: var(--panel-2);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.3); transition: none;
+}

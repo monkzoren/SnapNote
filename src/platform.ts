@@ -67,6 +67,8 @@ export interface Platform {
   setLibraryDir(path: string, migrate: boolean): Promise<Entry[]>;
   pickFolder(): Promise<string | null>;
   setSettings(s: Settings): Promise<void>;
+  /** Open a page of this project's GitHub repo in the browser. */
+  openRepoPage(url: string): Promise<void>;
   /** True when the OS launched SnapNote at login (stay in the tray). */
   launchedHidden(): Promise<boolean>;
   win: {
@@ -135,6 +137,7 @@ async function tauriPlatform(): Promise<Platform> {
     pickFolder: () => invoke('pick_folder'),
     setSettings: settings => invoke('set_settings', { settings }),
     launchedHidden: () => invoke('launched_hidden'),
+    openRepoPage: url => invoke('open_release_page', { url }),
     win: {
       minimize: () => void w.minimize(),
       toggleMaximize: () => void w.toggleMaximize(),
@@ -249,6 +252,7 @@ async function browserPlatform(): Promise<Platform> {
     async pickFolder() { return null; },
     async setSettings(s) { Object.assign(settings, s); },
     async launchedHidden() { return false; },
+    async openRepoPage(url) { window.open(url, '_blank'); },
     win: { minimize() {}, toggleMaximize() {}, close() {}, show() {}, startDrag() {} },
     // extra, browser-only helper used by startCapture and tests
     async injectCapture(c: HTMLCanvasElement, target: { noteId: string; append: boolean }) {

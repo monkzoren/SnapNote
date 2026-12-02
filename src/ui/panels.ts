@@ -19,7 +19,7 @@ export function renderLayers(list: HTMLElement, ed: Editor) {
     const swatch = s.type === 'marker'
       ? `<span class="lnum" style="background:${s.color}">${markerNumber(ed.doc, s)}</span>`
       : `<span class="licon"${'color' in s ? ` style="color:${s.color}"` : ''}>${icon(TYPE_ICON[s.type], 16)}</span>`;
-    return `<li class="layer${sel ? ' sel' : ''}${s.visible ? '' : ' hidden'}" data-id="${s.id}" draggable="true">
+    return `<li class="layer${sel ? ' sel' : ''}${s.visible ? '' : ' hidden'}" data-id="${s.id}">
       ${swatch}<span class="lname" title="Double-click to rename">${esc(layerName(s, ed.doc))}</span>
       <button class="mini${s.visible ? '' : ' off'}" data-act="vis" title="${s.visible ? 'Hide' : 'Show'}">${icon(s.visible ? 'eye' : 'eyeOff', 15)}</button>
       <button class="mini${s.locked ? ' on' : ' off'}" data-act="lock" title="${s.locked ? 'Unlock' : 'Lock'}">${icon(s.locked ? 'lock' : 'unlock', 15)}</button>
@@ -65,37 +65,11 @@ export function bindLayers(list: HTMLElement, ed: Editor) {
     });
     input.addEventListener('blur', () => done(true), { once: true });
   });
-  // drag to reorder
-  let dragId = '';
-  list.addEventListener('dragstart', e => {
-    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
-    if (!li) return;
-    dragId = li.dataset.id!;
-    e.dataTransfer!.effectAllowed = 'move';
-    li.classList.add('dragging');
-  });
-  list.addEventListener('dragover', e => {
-    if (!dragId) return;
-    e.preventDefault();
-    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
-    list.querySelectorAll('.drop-above,.drop-below').forEach(x => x.classList.remove('drop-above', 'drop-below'));
-    if (!li) return;
-    const r = li.getBoundingClientRect();
-    li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-above' : 'drop-below');
-  });
-  list.addEventListener('drop', e => {
-    e.preventDefault();
-    const li = (e.target as HTMLElement).closest('.layer') as HTMLElement | null;
-    if (!li || !dragId) return;
-    const above = li.classList.contains('drop-above');
-    const targetIdx = ed.doc.shapes.findIndex(s => s.id === li.dataset.id);
+  // drag to reorder (pointer-based: works in every webview, unlike HTML5 DnD)
+  enableReorder(list, '.layer', null, (dragId, targetId, above) => {
+    const targetIdx = ed.doc.shapes.findIndex(s => s.id === targetId);
     // list is reversed: "above" in the list = higher z-index
     ed.moveLayer(dragId, above ? targetIdx + 1 : targetIdx);
-    dragId = '';
-  });
-  list.addEventListener('dragend', () => {
-    dragId = '';
-    list.querySelectorAll('.dragging,.drop-above,.drop-below').forEach(x => x.classList.remove('dragging', 'drop-above', 'drop-below'));
   });
 }
 
@@ -103,7 +77,7 @@ export function bindLayers(list: HTMLElement, ed: Editor) {
 export function renderAnnotations(list: HTMLElement, ed: Editor) {
   const ms = markersInOrder(ed.doc);
   list.innerHTML = ms.map((m, i) => `
-    <li data-id="${m.id}" class="${ed.selection.has(m.id) ? 'sel' : ''}" draggable="true">
+    <li data-id="${m.id}" class="${ed.selection.has(m.id) ? 'sel' : ''}">
       <span class="lnum" style="background:${m.color}">${i + 1}</span>
       <textarea rows="1" placeholder="Describe feedback point…" spellcheck="true">${esc(m.text)}</textarea>
     </li>`).join('') || `<li class="empty">Use the numbered marker <kbd>N</kbd> to add feedback points. Their text is copied as a numbered list.</li>`;
@@ -131,23 +105,87 @@ export function bindAnnotations(list: HTMLElement, ed: Editor) {
     e.stopPropagation();
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); (e.target as HTMLElement).blur(); }
   });
-  let dragId = '';
-  list.addEventListener('dragstart', e => {
-    if ((e.target as HTMLElement).tagName === 'TEXTAREA') { e.preventDefault(); return; }
-    dragId = ((e.target as HTMLElement).closest('li') as HTMLElement).dataset.id!;
-  });
-  list.addEventListener('dragover', e => { if (dragId) e.preventDefault(); });
-  list.addEventListener('drop', e => {
-    e.preventDefault();
-    const li = (e.target as HTMLElement).closest('li') as HTMLElement | null;
-    if (!li?.dataset.id || !dragId || li.dataset.id === dragId) return;
+  // drag the number badge to renumber
+  enableReorder(list, 'li', '.lnum', (dragId, targetId, above) => {
     const ids = markersInOrder(ed.doc).map(m => m.id).filter(id => id !== dragId);
-    const r = li.getBoundingClientRect();
-    const at = ids.indexOf(li.dataset.id) + (e.clientY > r.top + r.height / 2 ? 1 : 0);
-    ids.splice(at, 0, dragId);
+    ids.splice(ids.indexOf(targetId) + (above ? 0 : 1), 0, dragId);
     ed.setMarkerOrder(ids);
-    dragId = '';
   });
+}
+
+/**
+ * Press-and-drag reordering for a vertical list. The item follows the
+ * pointer, a line shows where it will land, and the list auto-scrolls.
+ */
+function enableReorder(
+  list: HTMLElement, itemSel: string, handleSel: string | null,
+  onMove: (dragId: string, targetId: string, above: boolean) => void,
+) {
+  let st: { id: string; el: HTMLElement; y0: number; scroll0: number; started: boolean; pid: number } | null = null;
+  let target: { id: string; above: boolean } | null = null;
+  let scrollTimer = 0;
+  let lastY = 0;
+
+  const clearMarks = () => list.querySelectorAll('.drop-above,.drop-below').forEach(x => x.classList.remove('drop-above', 'drop-below'));
+  const end = () => {
+    clearInterval(scrollTimer);
+    if (st) { st.el.classList.remove('dragging'); st.el.style.transform = ''; }
+    list.classList.remove('reordering');
+    clearMarks();
+    st = null;
+    target = null;
+  };
+  const update = (y: number) => {
+    if (!st) return;
+    lastY = y;
+    st.el.style.transform = `translateY(${y - st.y0 + list.scrollTop - st.scroll0}px)`;
+    clearMarks();
+    target = null;
+    for (const li of list.querySelectorAll<HTMLElement>(itemSel)) {
+      if (li === st.el || !li.dataset.id) continue;
+      const r = li.getBoundingClientRect();
+      if (y >= r.top && y < r.bottom) {
+        const above = y < r.top + r.height / 2;
+        li.classList.add(above ? 'drop-above' : 'drop-below');
+        target = { id: li.dataset.id, above };
+        break;
+      }
+    }
+  };
+
+  list.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    if (handleSel ? !t.closest(handleSel) : t.closest('button,input,textarea')) return;
+    const el = t.closest(itemSel) as HTMLElement | null;
+    if (!el?.dataset.id) return;
+    st = { id: el.dataset.id, el, y0: e.clientY, scroll0: list.scrollTop, started: false, pid: e.pointerId };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.pid) return;
+    if (!st.started) {
+      if (Math.abs(e.clientY - st.y0) < 4) return;
+      st.started = true;
+      st.el.classList.add('dragging');
+      list.classList.add('reordering');
+      try { list.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      clearInterval(scrollTimer);
+      scrollTimer = window.setInterval(() => {
+        const r = list.getBoundingClientRect();
+        const d = lastY < r.top + 28 ? -10 : lastY > r.bottom - 28 ? 10 : 0;
+        if (d) { list.scrollTop += d; update(lastY); }
+      }, 30);
+    }
+    e.preventDefault();
+    update(e.clientY);
+  });
+  window.addEventListener('pointerup', e => {
+    if (!st || e.pointerId !== st.pid) return;
+    const s = st, tgt = target;
+    end();
+    if (s.started && tgt && tgt.id !== s.id) onMove(s.id, tgt.id, tgt.above);
+  });
+  window.addEventListener('pointercancel', end);
 }
 
 // ---------------------------------------------------------------- Context bar (properties)

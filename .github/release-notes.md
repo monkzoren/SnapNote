@@ -1,6 +1,11 @@
-SnapNote 0.1.4
+SnapNote 0.1.5
 
-## What's new in 0.1.4
+## What's new in 0.1.5
+- **Auto-updates**: SnapNote checks GitHub for new releases at startup and every 6 hours. An "Update" button appears in the top bar – one click downloads, verifies and installs it, then restarts. Settings → Updates has "Check for updates" and an on/off switch.
+- **Drag to reorder layers** in the Layers panel (now works on Windows), and drag a number badge in Annotations to renumber notes
+- Install this version manually once; future versions update in-app.
+
+## 0.1.4
 - **Move and overlay appended screenshots**: appended shots are movable layers you can drag on top of other screenshots (the first one stays locked as the base)
 - Snaps to the edges and centres of other screenshots while dragging (hold Ctrl to place freely)
 - Overlaid screenshots get a soft shadow; layer order via the Layers panel or Ctrl+] / Ctrl+[
