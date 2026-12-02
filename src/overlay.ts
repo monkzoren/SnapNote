@@ -57,7 +57,11 @@ export function startOverlay(index: number) {
   async function arm() {
     done = false;
     sel = null; path = []; drag = null; hoverWin = null;
-    info = await invoke<Info>('overlay_info', { index });
+    try {
+      info = await invoke<Info>('overlay_info', { index });
+    } catch {
+      return; // pre-warmed at startup: nothing captured yet, stay hidden
+    }
     const buf = await invoke<ArrayBuffer>('overlay_frame', { index });
     const dv = new DataView(buf);
     const w = dv.getUint32(0, true), h = dv.getUint32(4, true);

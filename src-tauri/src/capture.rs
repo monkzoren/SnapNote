@@ -48,6 +48,7 @@ pub struct Inner {
     pub main_was_visible: bool,
     pub result: Option<RgbaImage>,
     pub busy: bool,
+    pub busy_since: Option<std::time::Instant>,
     pub generation: u64,
 }
 
@@ -173,10 +174,13 @@ pub async fn start_capture(
 ) -> Result<(), String> {
     {
         let mut s = state.0.lock().unwrap();
-        if s.busy {
+        // A capture in flight blocks new ones, unless it has been stuck for a while.
+        let stale = s.busy_since.map(|t| t.elapsed() > Duration::from_secs(60)).unwrap_or(true);
+        if s.busy && !stale {
             return Ok(());
         }
         s.busy = true;
+        s.busy_since = Some(std::time::Instant::now());
     }
     let main = app.get_webview_window("main");
     let was_visible = main.as_ref().and_then(|w| w.is_visible().ok()).unwrap_or(false);
@@ -259,26 +263,37 @@ pub async fn start_capture(
                 let _ = win.emit_to(&label, "overlay-arm", generation);
                 win
             }
-            None => WebviewWindowBuilder::new(
-                &app,
-                &label,
-                WebviewUrl::App(format!("index.html?overlay={i}").into()),
-            )
-            .title("SnapNote Overlay")
-            .decorations(false)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .shadow(false)
-            .visible(false)
-            .focused(true)
-            .build()
-            .map_err(|e| e.to_string())?,
+            None => build_overlay(&app, i)?,
         };
         let _ = win.set_position(PhysicalPosition::new(x, y));
         let _ = win.set_size(PhysicalSize::new(w, h));
     }
     Ok(())
+}
+
+fn build_overlay(app: &AppHandle, i: usize) -> Result<tauri::WebviewWindow, String> {
+    WebviewWindowBuilder::new(app, overlay_label(i), WebviewUrl::App(format!("index.html?overlay={i}").into()))
+        .title("SnapNote Overlay")
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .visible(false)
+        .focused(true)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Create the (hidden) overlay windows ahead of time so even the first
+/// capture after launch shows its overlay instantly.
+pub fn prewarm_overlays(app: &AppHandle) {
+    let n = xcap::Monitor::all().map(|m| m.len()).unwrap_or(1);
+    for i in 0..n {
+        if app.get_webview_window(&overlay_label(i)).is_none() {
+            let _ = build_overlay(app, i);
+        }
+    }
 }
 
 async fn tokio_sleep(ms: u64) {

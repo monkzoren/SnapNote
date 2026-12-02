@@ -134,6 +134,13 @@ pub fn run() {
             }
             tray.build(app)?;
 
+            // Pre-create capture overlays once the main UI has had time to load.
+            let h2 = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                capture::prewarm_overlays(&h2);
+            });
+
             // Safety net: the UI shows the window after its first paint; if that
             // never happens (script error), still show it rather than stay invisible.
             let h = handle.clone();
