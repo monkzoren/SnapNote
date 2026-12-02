@@ -109,6 +109,8 @@ export class Editor {
   /** Fired after a committed change (undoable step). */
   onChange: () => void = () => {};
   onSelection: () => void = () => {};
+  /** A different document was loaded (not an edit). */
+  onLoad: () => void = () => {};
   onTool: () => void = () => {};
   onView: () => void = () => {};
   /** Asked to edit a marker's label (UI shows a popover). */
@@ -147,7 +149,7 @@ export class Editor {
     this.fitted = false;
     this.fit();
     this.onSelection();
-    this.onChange();
+    this.onLoad();
   }
 
   private snapshot() {

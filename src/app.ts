@@ -113,6 +113,7 @@ export async function startApp(p: Platform) {
 
   editor.onChange = () => { refreshPanels(); refreshChrome(); refreshContext(); scheduleSave(); };
   editor.onSelection = () => { refreshPanels(); refreshContext(); };
+  editor.onLoad = () => { refreshPanels(); refreshChrome(); refreshContext(); };
   editor.onTool = () => refreshTools();
   editor.onView = () => { $('#zoom-val').textContent = `${Math.round(editor.view.zoom * 100)}%`; };
   editor.onEditMarker = (m, sp) => openMarkerPopover(m, sp);
