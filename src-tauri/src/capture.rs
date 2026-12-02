@@ -85,12 +85,17 @@ pub struct Region {
 }
 
 fn grab_monitors() -> Result<Vec<Frame>, String> {
-    let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
+    let count = xcap::Monitor::all().map_err(|e| e.to_string())?.len();
     // Capture all monitors in parallel; each capture is a blocking OS call.
-    let handles: Vec<_> = monitors
-        .into_iter()
-        .map(|m| {
+    // Monitor handles are not Send on every OS, so each thread looks up its own.
+    let handles: Vec<_> = (0..count)
+        .map(|i| {
             std::thread::spawn(move || -> Result<Frame, String> {
+                let m = xcap::Monitor::all()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .nth(i)
+                    .ok_or("monitor disappeared")?;
                 let img = m.capture_image().map_err(|e| e.to_string())?;
                 Ok(Frame {
                     x: m.x().unwrap_or(0),
