@@ -1,0 +1,18 @@
+First release of SnapNote: capture, annotate, share.
+
+## Downloads
+- **Windows:** `SnapNote-portable.exe` (just run it), or the `-setup.exe` / `.msi` installer. Needs the WebView2 runtime, which ships with Windows 10/11.
+- **macOS:** `.dmg`
+- **Linux:** `.deb` or `.AppImage`
+
+Builds are not code-signed yet: on Windows choose **More info → Run anyway** at the SmartScreen prompt; on macOS right-click → Open.
+
+## Highlights
+- Rectangle / window / free-form / full-screen snips with delay, global shortcut (Alt+Shift+S) from the tray
+- Layers: move, scale, rotate, reorder, hide, lock
+- Arrow, line, rectangle, ellipse, brush, highlighter, text, numbered markers, blur/pixelate, crop
+- Append captures into one SnapNote
+- Quick Copy: image, annotation text as a numbered list, or the original screenshot; Save as PNG/JPEG
+- Searchable snap history and gallery
+- Library folder that can live in Google Drive / Dropbox / OneDrive / iCloud for sync
+- Screen recording (WebM)
