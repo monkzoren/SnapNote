@@ -453,7 +453,8 @@ pub async fn save_as_dialog(
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_file_name(&default_name);
     d = match kind.as_str() {
-        "video" => d.add_filter("WebM video", &["webm"]),
+        "video" => d.add_filter("MP4 video", &["mp4"]).add_filter("WebM video", &["webm"]),
+        "video-webm" => d.add_filter("WebM video", &["webm"]),
         _ => d.add_filter("PNG image", &["png"]).add_filter("JPEG image", &["jpg", "jpeg"]),
     };
     let Some(fp) = d.blocking_save_file() else {

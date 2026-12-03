@@ -10,6 +10,7 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 |---|---|
 | **Capture** | Rectangle, window, free-form and full-screen snips on every monitor, with an optional 3/5/10 s delay. Replaces Snipping Tool on Windows: <kbd>Win+Shift+S</kbd> and <kbd>Print Screen</kbd> open SnapNote, plus a configurable shortcut (default <kbd>Alt+Shift+S</kbd>). Starts with Windows in the tray. Optional quick mode: copy + save without opening the editor. New captures are copied to the clipboard automatically, like Snipping Tool. |
 | **Record** | Screen recording to WebM through the system screen-share picker. |
+| **Annotate video** | Recordings open in the same editor: arrows, shapes, text, markers, brush and blur all work on video. Each annotation shows for 3 s from where you paused (blur covers the whole clip); retime it in the timeline under the video by dragging its bar or its ends, or with *Start here / End here / Whole clip*. Blur follows the moving picture. **Export video** burns the annotations into a new MP4 (H.264) or WebM, with the audio kept and the crop applied. MP4 is offered where the system's WebView can encode it (WebView2 on Windows, macOS); otherwise WebM; Quick Copy copies the current frame; Copy Text adds each marker's timestamp. |
 | **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
 | **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
 | **Tools** | Select, crop (non-destructive), arrow, line, rectangle, ellipse, brush, highlighter, text, numbered marker, blur/pixelate. |
@@ -38,6 +39,8 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | Space+drag | Pan | Ctrl+wheel | Zoom |
 | Ctrl+0 / Ctrl+1 | Fit / 100 % | Ctrl+H | History |
 | Shift while drawing | Square / circle / 15° angles / straight brush line | Alt while drawing | From centre |
+| Space (tap) or K | Play / pause a video | , / . | Previous / next frame |
+| ← / → (nothing selected) | Seek 1 s (Shift: 5 s) | Home / End | Start / end of the video |
 
 ## Download
 
@@ -76,6 +79,8 @@ src/                    front end (TypeScript)
   editor/doc.ts         document model (shapes, layers, crop)
   editor/render.ts      drawing, blur cache, export
   editor/editor.ts      interaction: tools, selection/transform, undo
+  editor/video.ts       video player behind the canvas, annotated-video export
+  ui/timeline.ts        video timeline: playback, scrubbing, annotation timing
   ui/                   panels, history strip + gallery, icons
   overlay.ts            the full-screen selection overlay
   platform.ts           backend bridge (Tauri / browser fallback)

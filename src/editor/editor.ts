@@ -1,6 +1,6 @@
 import {
   Doc, Shape, Tool, Pt, Rect, FramedShape, MarkerShape, LineShape, StrokeShape, TextShape,
-  ImageShape, isFramed, uid, union, imageBounds, markersInOrder, TYPE_LABEL,
+  ImageShape, isFramed, uid, union, imageBounds, markersInOrder, activeAt, TYPE_LABEL,
 } from './doc';
 import { Assets, drawDoc, markerGeom, textBox, measureText, rotatedAABB, FONT_STACK, TEXT_PAD, contrastOn } from './render';
 
@@ -43,6 +43,8 @@ type Drag =
   | { kind: 'crop'; hx: number; hy: number; start: Pt; orig: Rect; mode: 'resize' | 'move' | 'new' };
 
 const HANDLE_R = 6;
+/** Video notes: how long a new annotation stays on screen (seconds). */
+export const DEFAULT_SPAN = 3;
 const ROT_OFFSET = 26;
 
 function rot(p: Pt, a: number): Pt {
@@ -107,6 +109,10 @@ export class Editor {
   /** Re-fit on resize until the user zooms or pans. */
   private autoFit = true;
   private colors = { bg: '#121318', accent: '#7c5cff', shadow: 'rgba(0,0,0,0.45)' };
+  /** Video notes: the playhead (seconds). Undefined for image notes. */
+  time: number | undefined = undefined;
+  /** Set when Space was used to pan (so releasing it doesn't toggle playback). */
+  spaceUsed = false;
 
   /** Fired after a committed change (undoable step). */
   onChange: () => void = () => {};
@@ -146,6 +152,7 @@ export class Editor {
   setDoc(doc: Doc) {
     this.finishTextEdit();
     this.doc = doc;
+    this.time = doc.kind === 'video' ? 0 : undefined;
     this.selection.clear();
     this.history.reset(this.snapshot());
     this.fitted = false;
@@ -202,6 +209,46 @@ export class Editor {
     s.maxW = Math.max(s.size * 3, limit);
     const b = textBox(s);
     s.w = b.w; s.h = b.h;
+  }
+
+  /** The document changed outside of editing (e.g. a video's size became known): new baseline. */
+  rebase() {
+    this.history.reset(this.snapshot());
+    this.relayout();
+    this.fitted = false;
+    this.fit();
+    this.onLoad();
+  }
+
+  // ------------------------------------------------------------ video time
+  setTime(t: number) {
+    if (this.doc.kind !== 'video' || t === this.time) { this.requestRender(); return; }
+    this.time = t;
+    if (this.hover && !this.isActive(this.find(this.hover))) this.hover = null;
+    this.requestRender();
+  }
+
+  /** Time used for visibility; clamped so the last frame still shows annotations that end with the clip. */
+  visibleTime(): number | undefined {
+    if (this.doc.kind !== 'video' || this.time === undefined) return undefined;
+    const d = this.doc.duration;
+    return d ? Math.min(this.time, Math.max(0, d - 1e-3)) : this.time;
+  }
+
+  isActive(s: Shape | undefined): boolean {
+    return !!s && activeAt(s, this.visibleTime());
+  }
+
+  /** Video notes: new annotations start at the playhead for DEFAULT_SPAN s; blur covers the whole clip. */
+  private stampTime(s: Shape) {
+    if (this.doc.kind !== 'video' || s.type === 'blur') return;
+    const d = this.doc.duration || 0;
+    const span = d ? Math.min(DEFAULT_SPAN, d) : DEFAULT_SPAN;
+    let t0 = this.time ?? 0;
+    if (d) t0 = Math.max(0, Math.min(t0, d - span));
+    s.t0 = Math.round(t0 * 100) / 100;
+    s.t1 = Math.round((t0 + span) * 100) / 100;
+    if (d && s.t1 >= d - 0.02) s.t1 = undefined; // runs to the end
   }
 
   undo() { this.finishTextEdit(); const s = this.history.undo(); if (s) this.restore(s); }
@@ -447,7 +494,7 @@ export class Editor {
   }
 
   selectAll() {
-    this.select(this.doc.shapes.filter(s => !s.locked && s.visible).map(s => s.id));
+    this.select(this.doc.shapes.filter(s => !s.locked && s.visible && this.isActive(s)).map(s => s.id));
   }
 
   nudge(dx: number, dy: number) {
@@ -547,7 +594,7 @@ export class Editor {
     const tol = 5 / this.view.zoom;
     for (let i = this.doc.shapes.length - 1; i >= 0; i--) {
       const s = this.doc.shapes[i];
-      if (!s.visible || s.locked) continue;
+      if (!s.visible || s.locked || !this.isActive(s)) continue;
       if (hitTest(s, p, tol)) return s;
     }
     return null;
@@ -556,7 +603,7 @@ export class Editor {
   private hitHandle(sp: Pt): Handle | null {
     if (this.selection.size !== 1) return null;
     const s = this.selected()[0];
-    if (!s || s.locked) return null;
+    if (!s || s.locked || !this.isActive(s)) return null;
     for (const h of this.handles(s)) {
       if (Math.hypot(h.p.x - sp.x, h.p.y - sp.y) <= HANDLE_R + 3) return h.h;
     }
@@ -657,6 +704,7 @@ export class Editor {
     if (this.textEditor) { this.finishTextEdit(); if (this.tool === 'text') return; }
     const p = this.toDoc(sp);
     if (e.button === 1 || e.button === 2 || this.spaceDown) { // middle / right drag or Space+drag pans
+      if (this.spaceDown) this.spaceUsed = true;
       this.drag = { kind: 'pan', sx: sp.x, sy: sp.y, vx: this.view.x, vy: this.view.y };
       this.updateCursor();
       return;
@@ -714,6 +762,7 @@ export class Editor {
         if (hit?.type === 'text') { this.select([hit.id]); this.startTextEdit(hit); return; }
         const t: TextShape = { ...base, type: 'text', x: p.x, y: p.y - st.size * 0.8, w: 0, h: 0, rot: 0, text: '', color: st.color, size: st.size, bg: st.bg };
         const b = textBox(t); t.w = b.w; t.h = b.h;
+        this.stampTime(t);
         this.doc.shapes.push(t);
         this.selection.clear(); this.selection.add(t.id); this.onSelection();
         this.startTextEdit(t);
@@ -728,6 +777,7 @@ export class Editor {
           return;
         }
         const m: MarkerShape = { ...base, type: 'marker', x: p.x, y: p.y, size: st.size, color: st.color, text: '', seq: this.nextSeq() };
+        this.stampTime(m);
         this.doc.shapes.push(m);
         this.selection.clear(); this.selection.add(m.id); this.onSelection();
         this.commit();
@@ -752,6 +802,7 @@ export class Editor {
       default: return;
     }
     shape.name = '';
+    this.stampTime(shape);
     this.doc.shapes.push(shape);
     this.drag = { kind: 'create', start: p, id: shape.id };
     this.requestRender();
@@ -802,7 +853,7 @@ export class Editor {
         const r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
         this.selection = new Set(d.additive);
         for (const s of this.doc.shapes) {
-          if (s.locked || !s.visible) continue;
+          if (s.locked || !s.visible || !this.isActive(s)) continue;
           const bb = shapeAABB(s);
           if (bb.x < r.x + r.w && bb.x + bb.w > r.x && bb.y < r.y + r.h && bb.y + bb.h > r.y) this.selection.add(s.id);
         }
@@ -1016,26 +1067,27 @@ export class Editor {
     ctx.imageSmoothingEnabled = z < 2;
     ctx.imageSmoothingQuality = z < 0.5 ? 'medium' : 'high';
     const hide = this.editingId ? new Set([this.editingId]) : undefined;
+    const time = this.visibleTime();
 
     // page shadow
     ctx.save();
     ctx.shadowColor = this.colors.shadow;
     ctx.shadowBlur = 28;
     ctx.shadowOffsetY = 8;
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = this.doc.kind === 'video' ? '#000000' : '#ffffff';
     ctx.fillRect(c.x, c.y, c.w, c.h);
     ctx.restore();
 
     if (this.tool === 'crop') {
       ctx.globalAlpha = 0.35;
-      drawDoc(ctx, this.doc, this.assets, { hide });
+      drawDoc(ctx, this.doc, this.assets, { hide, time });
       ctx.globalAlpha = 1;
     }
     ctx.save();
     ctx.beginPath();
     ctx.rect(c.x, c.y, c.w, c.h);
     ctx.clip();
-    drawDoc(ctx, this.doc, this.assets, { hide });
+    drawDoc(ctx, this.doc, this.assets, { hide, time });
     ctx.restore();
     ctx.restore();
 
@@ -1081,10 +1133,10 @@ export class Editor {
     }
     // selection
     ctx.strokeStyle = accent;
-    for (const s of this.selected()) this.outline(s);
+    for (const s of this.selected()) if (this.isActive(s)) this.outline(s);
     if (this.selection.size === 1 && !this.editingId && this.drag?.kind !== 'move') {
       const s = this.selected()[0];
-      if (!s.locked) {
+      if (!s.locked && this.isActive(s)) {
         const hs = this.handles(s);
         const rh = hs.find(h => h.h.kind === 'rotate');
         if (rh && isFramed(s)) {

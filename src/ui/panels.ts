@@ -1,6 +1,7 @@
 import type { Editor, ToolStyle } from '../editor/editor';
-import { styleOf, layerName } from '../editor/editor';
-import { markersInOrder, markerNumber, type Shape, type Tool } from '../editor/doc';
+import { styleOf, layerName, DEFAULT_SPAN } from '../editor/editor';
+import { markersInOrder, markerNumber, fmtTime, type Shape, type Tool } from '../editor/doc';
+import { setTiming } from './timeline';
 import { icon } from './icons';
 import { esc } from './dom';
 
@@ -238,6 +239,15 @@ export function renderContextBar(bar: HTMLElement, ed: Editor) {
     parts.push(slider('strength', 'Strength', st.strength, 2, 60, '', '[ ]'));
   }
   if (props.includes('opacity')) parts.push(slider('opacity', 'Opacity', Math.round(st.opacity * 100), 5, 100, '%', '1–0'));
+  if (ed.doc.kind === 'video' && sel.length && sel.every(s => s.type !== 'image')) {
+    const d = ed.doc.duration || 0;
+    const s = sel[0];
+    const whole = sel.every(x => x.t0 === undefined && x.t1 === undefined);
+    parts.push(`<span class="ctx-time" title="On screen">${sel.length > 1 ? 'Timing' : `${fmtTime(s.t0 ?? 0, true)}–${fmtTime(s.t1 ?? d, true)}`}</span>
+      <button class="pill-btn" data-act="t-start" title="Appear at the playhead">Start here</button>
+      <button class="pill-btn" data-act="t-end" title="Disappear at the playhead">End here</button>
+      <button class="pill-btn${whole ? ' on' : ''}" data-act="t-all" title="Show for the whole video">Whole clip</button>`);
+  }
   bar.innerHTML = parts.join('<span class="vsep"></span>');
   bar.classList.add('show');
 }
@@ -257,6 +267,7 @@ export function bindContextBar(bar: HTMLElement, ed: Editor) {
     else if (b.dataset.act === 'bg') ed.applyStyle({ bg: !b.classList.contains('on') });
     else if (b.dataset.act === 'crop-done') ed.setTool('select');
     else if (b.dataset.act === 'crop-reset') ed.resetCrop();
+    else if (b.dataset.act?.startsWith('t-')) retime(ed, b.dataset.act);
   });
   bar.addEventListener('input', e => {
     const t = e.target as HTMLInputElement;
@@ -272,4 +283,19 @@ export function bindContextBar(bar: HTMLElement, ed: Editor) {
     const t = e.target as HTMLInputElement;
     if (t.type === 'range' || t.type === 'color') { if (ed.selection.size) ed.commit(); }
   });
+}
+
+/** Timing buttons of the context bar (video notes). */
+function retime(ed: Editor, act: string) {
+  const d = ed.doc.duration || 0;
+  const now = ed.time ?? 0;
+  for (const s of ed.selected()) {
+    if (s.locked || s.type === 'image') continue;
+    let t0 = s.t0 ?? 0, t1 = s.t1 ?? d;
+    if (act === 't-all') { t0 = 0; t1 = d; }
+    if (act === 't-start') { t0 = now; if (t1 < t0 + 0.2) t1 = Math.min(d || Infinity, t0 + DEFAULT_SPAN); }
+    if (act === 't-end') { t1 = now; if (t1 < t0 + 0.2) t0 = Math.max(0, t1 - DEFAULT_SPAN); }
+    setTiming(s, t0, t1, d);
+  }
+  ed.commit();
 }

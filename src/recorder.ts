@@ -37,8 +37,8 @@ export class Recorder {
   }
 }
 
-/** Grab a poster frame from a video blob for the gallery thumbnail. */
-export async function posterFrame(blob: Blob, maxW = 480): Promise<HTMLCanvasElement | null> {
+/** Grab a poster frame from a video blob for the gallery thumbnail, plus the video's real frame size. */
+export async function posterFrame(blob: Blob, maxW = 480): Promise<{ canvas: HTMLCanvasElement; vw: number; vh: number } | null> {
   const v = document.createElement('video');
   v.muted = true;
   v.preload = 'auto';
@@ -50,7 +50,7 @@ export async function posterFrame(blob: Blob, maxW = 480): Promise<HTMLCanvasEle
     c.width = Math.max(1, Math.round((v.videoWidth || 16) * k));
     c.height = Math.max(1, Math.round((v.videoHeight || 9) * k));
     c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height);
-    return c;
+    return { canvas: c, vw: v.videoWidth || c.width, vh: v.videoHeight || c.height };
   } catch {
     return null;
   } finally {
