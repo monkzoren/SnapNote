@@ -1,12 +1,15 @@
 import { Editor } from './editor/editor';
+import { VideoClip, exportVideo, exportMime, type VideoFormat } from './editor/video';
+import { Timeline } from './ui/timeline';
 import { Assets, renderToCanvas } from './editor/render';
 import {
-  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, type MarkerShape,
+  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, fmtTime, type MarkerShape, type ImageShape,
 } from './editor/doc';
 import { canvasBytes, type Platform, type Entry, type CaptureMode, type LibraryInfo } from './platform';
 import { icon } from './ui/icons';
 import { $, $$, h, esc, toast, popup } from './ui/dom';
 import { Strip, Gallery, matches } from './ui/history';
+import { CompareView, type CompareSource } from './ui/compare';
 import {
   renderLayers, bindLayers, renderAnnotations, bindAnnotations, renderContextBar, bindContextBar,
 } from './ui/panels';
@@ -63,6 +66,12 @@ export async function startApp(p: Platform) {
   const side = $('#side');
   const historyPanel = $('#history');
   const recorder = new Recorder();
+  const clip = new VideoClip(stage, assets);
+  const timeline = new Timeline($('#timeline'), editor, clip);
+  clip.onTime = t => { editor.setTime(t); timeline.setTime(t); };
+  clip.onState = () => timeline.renderState();
+  // Keep the canvas clear of the timeline.
+  new ResizeObserver(() => stage.style.setProperty('--tl-h', `${$('#timeline').offsetHeight}px`)).observe($('#timeline'));
 
   const thumbUrl = (e: Entry) => p.fileUrl(e.id, 'thumb.jpg', e.updated);
   const strip = new Strip($('#strip'), thumbUrl, id => void openNote(id));
@@ -88,6 +97,7 @@ export async function startApp(p: Platform) {
     const active = document.activeElement;
     if (!(active && annEl.contains(active))) renderAnnotations(annEl, editor);
     $('#ann-count').textContent = String(markersInOrder(doc).length || '');
+    if (doc.kind === 'video') timeline.render();
   }
 
   function refreshChrome() {
@@ -95,7 +105,13 @@ export async function startApp(p: Platform) {
     $<HTMLButtonElement>('#btn-redo').disabled = !editor.canRedo;
     const empty = editor.isEmpty() && doc.kind === 'image';
     document.body.classList.toggle('is-empty', empty);
-    document.body.classList.toggle('is-video', doc.kind === 'video');
+    const video = doc.kind === 'video';
+    document.body.classList.toggle('is-video', video);
+    $('#copy-menu [data-act=image] span').textContent = video ? 'Copy frame' : 'Copy image';
+    $('#copy-menu [data-act=original] span').textContent = video ? 'Copy original frame' : 'Copy original';
+    $('#copy-menu [data-act=save] span').textContent = video ? 'Export video…' : 'Save as…';
+    $('#btn-copy').title = video ? `Copy this frame with annotations (${MOD}+C)` : `Copy image with annotations (${MOD}+C)`;
+    renderHint();
     const t = $<HTMLInputElement>('#doc-title');
     if (document.activeElement !== t) t.value = empty ? '' : doc.title;
   }
@@ -109,11 +125,22 @@ export async function startApp(p: Platform) {
   function refreshTools() {
     $$('.rail [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === editor.tool));
     refreshContext();
-    $('#hint').innerHTML = hintFor(editor.tool);
+    renderHint();
+  }
+  function renderHint() {
+    const v = doc.kind === 'video'
+      ? `<kbd>Space</kbd> play · <kbd>,</kbd> <kbd>.</kbd> frame · <kbd>←</kbd> <kbd>→</kbd> 1 s · `
+      : '';
+    $('#hint').innerHTML = v + hintFor(editor.tool);
   }
 
   editor.onChange = () => { refreshPanels(); refreshChrome(); refreshContext(); scheduleSave(); scheduleAutoCopy(); };
-  editor.onSelection = () => { refreshPanels(); refreshContext(); };
+  editor.onSelection = () => {
+    // Picking an annotation that isn't on screen (layers panel, timeline) jumps to it.
+    const sel = editor.selected();
+    if (doc.kind === 'video' && sel.length === 1 && !editor.isActive(sel[0])) { clip.pause(); clip.seek(sel[0].t0 ?? 0); }
+    refreshPanels(); refreshContext();
+  };
   editor.onLoad = () => { refreshPanels(); refreshChrome(); refreshContext(); };
   editor.onTool = () => refreshTools();
   editor.onView = () => { $('#zoom-val').textContent = `${Math.round(editor.view.zoom * 100)}%`; };
@@ -149,10 +176,11 @@ export async function startApp(p: Platform) {
     dirty = false;
     const d = doc;
     try {
-      if (d.kind === 'image') {
+      // Videos: thumbnail of the current frame with its annotations (once the video is playable).
+      if (d.kind === 'image' || (d === doc && assets.videoFrame(d))) {
         await assets.whenLoaded(d);
         const k = Math.min(1, 480 / Math.max(1, d.crop.w), 360 / Math.max(1, d.crop.h));
-        const c = renderToCanvas(d, assets, { scale: k, background: '#ffffff' });
+        const c = renderToCanvas(d, assets, { scale: k, background: '#ffffff', time: editor.visibleTime() });
         await p.writeNoteFile(d.id, 'thumb.jpg', await canvasBytes(c, 'image/jpeg', 0.82));
       }
       const meta = metaOf(d);
@@ -170,6 +198,7 @@ export async function startApp(p: Platform) {
   }
 
   async function openNote(id: string) {
+    compare.close();
     if (id === doc.id) return;
     await flush();
     const d = await p.loadNote(id);
@@ -217,6 +246,7 @@ export async function startApp(p: Platform) {
     const raw = await p.takeCapture();
     const bmp = await createImageBitmap(new ImageData(raw.data as any, raw.width, raw.height));
     const src = `${d.imageId}.png`;
+    compare.close();
     if (!(d.append && d.noteId === doc.id)) {
       await flush();
       assets.clear();
@@ -235,6 +265,7 @@ export async function startApp(p: Platform) {
 
   /** Paste / drop an image file: new note if empty, otherwise append. */
   async function addExternalImage(blob: Blob) {
+    compare.close();
     const bmp = await createImageBitmap(blob);
     const c = document.createElement('canvas');
     c.width = bmp.width; c.height = bmp.height;
@@ -284,7 +315,11 @@ export async function startApp(p: Platform) {
         d.title = d.title.replace('Snap', 'Recording');
         await p.writeNoteFile(id, 'video.webm', new Uint8Array(await blob.arrayBuffer()));
         const poster = await posterFrame(blob);
-        if (poster) { d.crop = { x: 0, y: 0, w: poster.width, h: poster.height }; await p.writeNoteFile(id, 'thumb.jpg', await canvasBytes(poster, 'image/jpeg', 0.8)); }
+        if (poster) {
+          d.vw = poster.vw; d.vh = poster.vh;
+          d.crop = { x: 0, y: 0, w: poster.vw, h: poster.vh };
+          await p.writeNoteFile(id, 'thumb.jpg', await canvasBytes(poster.canvas, 'image/jpeg', 0.8));
+        }
         assets.clear();
         doc = d;
         editor.setDoc(d);
@@ -307,25 +342,180 @@ export async function startApp(p: Platform) {
     p.win.minimize();
   }
 
+  /** Load the current note's video into the player (or unload it for image notes). */
   async function showVideo() {
-    const host = $('#video-view');
-    if (doc.kind !== 'video' || !doc.video) { host.innerHTML = ''; return; }
-    const url = await p.fileUrl(doc.id, doc.video, Date.now());
-    host.innerHTML = `<video controls src="${url}"></video>`;
+    const d = doc;
+    if (d.kind !== 'video' || !d.video) { clip.unload(); return; }
+    timeline.render();
+    try {
+      const v = await clip.load(await p.fileUrl(d.id, d.video));
+      if (!v || d !== doc) return;
+      const sized = d.vw !== v.w || d.vh !== v.h;
+      const dur = Math.round(v.duration * 100) / 100;
+      if (sized || (dur && dur !== d.duration)) {
+        d.vw = v.w; d.vh = v.h;
+        if (dur) d.duration = dur;
+        // Older recordings stored the thumbnail size as the canvas.
+        if (sized && d.autoCrop !== false) d.crop = { x: 0, y: 0, w: v.w, h: v.h };
+        editor.rebase();
+        dirty = true;
+        scheduleSave();
+      }
+      timeline.render();
+      refreshContext();
+    } catch (e) {
+      console.error(e);
+      toast('Could not load the video', 'err');
+    }
+  }
+
+  // Interacting with the picture pauses playback.
+  editor.canvas.addEventListener('pointerdown', () => { if (clip.playing) clip.pause(); }, true);
+
+  // ------------------------------------------------------------------ video export
+  let exportJob: ReturnType<typeof exportVideo> | null = null;
+  const hasAnnotations = () => doc.shapes.some(s => s.visible && s.type !== 'image');
+
+  async function exportAnnotated(format: VideoFormat, original = false): Promise<Uint8Array | null> {
+    if (exportJob) return null;
+    const bar = $('#exportbar');
+    const label = $('#export-text');
+    label.textContent = 'Exporting video… 0%';
+    bar.classList.add('show');
+    clip.pause();
+    const snap = structuredClone(doc);
+    const name = format.toUpperCase();
+    label.textContent = `Exporting ${name}… 0%`;
+    const job = exportVideo(snap, src => p.fileUrl(snap.id, src), f => { label.textContent = `Exporting ${name}… ${Math.round(f * 100)}%`; }, { format, original });
+    exportJob = job;
+    try {
+      const blob = await job.promise;
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+    } catch (e) {
+      console.error(e);
+      toast(`Export failed: ${String(e).replace(/^Error: /, '')}`, 'err');
+      return null;
+    } finally {
+      exportJob = null;
+      bar.classList.remove('show');
+    }
+  }
+
+  async function saveVideo(original: boolean) {
+    const base = doc.title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'SnapNote';
+    // Nothing drawn and not cropped: the recording itself is the result.
+    const frame = imageBounds(doc);
+    const cropped = !!frame && (doc.crop.x !== frame.x || doc.crop.y !== frame.y || doc.crop.w !== frame.w || doc.crop.h !== frame.h);
+    const raw = original || (!hasAnnotations() && !cropped);
+    // MP4 (H.264) is the default where the WebView can encode it: it plays everywhere.
+    const mp4 = !!exportMime('mp4');
+    let format: VideoFormat = 'webm';
+    const ok = await p.saveAs(`${base}.${mp4 ? 'mp4' : 'webm'}`, mp4 ? 'video' : 'video-webm', async ext => {
+      format = ext === 'mp4' && mp4 ? 'mp4' : 'webm';
+      // Recordings are WebM: an MP4 always needs a re-encode.
+      if (!raw || format === 'mp4') return exportAnnotated(format, original);
+      const r = await fetch(await p.fileUrl(doc.id, doc.video!));
+      return new Uint8Array(await r.arrayBuffer());
+    });
+    if (ok) toast(`${raw ? 'Video' : 'Annotated video'} saved as ${format.toUpperCase()}`);
+  }
+
+  // ------------------------------------------------------------------ compare
+  const COMPARE_HISTORY = 80; // most recent snaps offered in the pickers
+  function imageLayers() {
+    return doc.kind === 'image' ? doc.shapes.filter(s => s.type === 'image') as ImageShape[] : [];
+  }
+  /** A whole snap as one image: its screenshots without annotations. */
+  async function noteImage(id: string): Promise<HTMLCanvasElement> {
+    if (id === doc.id) {
+      await assets.whenLoaded(doc);
+      return renderToCanvas(doc, assets, { annotations: false });
+    }
+    const d = await p.loadNote(id);
+    if (!d) throw new Error('Snap not found');
+    const a = new Assets(src => p.fileUrl(id, src));
+    await a.whenLoaded(d);
+    return renderToCanvas(d, a, { annotations: false });
+  }
+  function compareSources(): CompareSource[] {
+    const out: CompareSource[] = [];
+    const layers = imageLayers();
+    if (layers.length > 1) {
+      for (const s of layers) {
+        out.push({
+          key: `layer:${s.id}`, title: s.name, sub: `${s.nw}×${s.nh}`, group: 'Screenshots in this snap',
+          async load() {
+            await assets.whenLoaded(doc);
+            const img = assets.get(s.src);
+            if (!img) throw new Error('Screenshot not found');
+            const c = document.createElement('canvas');
+            c.width = s.nw; c.height = s.nh;
+            c.getContext('2d')!.drawImage(img, 0, 0, s.nw, s.nh);
+            return c;
+          },
+        });
+      }
+    }
+    for (const e of entries.filter(e => e.kind === 'image').slice(0, COMPARE_HISTORY)) {
+      out.push({
+        key: `note:${e.id}`, title: e.title, group: 'History',
+        // With seconds: two snaps taken moments apart share a title.
+        sub: `${new Date(e.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}${e.width ? ` · ${e.width}×${e.height}` : ''}`,
+        thumb: () => thumbUrl(e),
+        load: () => noteImage(e.id),
+      });
+    }
+    return out;
+  }
+  const compare = new CompareView(stage, {
+    sources: compareSources,
+    copy: c => p.copyImage(c),
+    onClose: () => {
+      document.body.classList.remove('show-compare');
+      $('#btn-compare').classList.remove('on');
+      editor.canvas.focus();
+    },
+  });
+  /** Appended screenshots in this snap if there are any, otherwise this snap against the one before it. */
+  async function startCompare() {
+    if (compare.isOpen) { compare.close(); return; }
+    editor.finishTextEdit();
+    await flush();
+    const layers = imageLayers();
+    const notes = entries.filter(e => e.kind === 'image').slice(0, COMPARE_HISTORY);
+    let before = '', after = '';
+    if (layers.length > 1) {
+      before = `layer:${layers[layers.length - 2].id}`;
+      after = `layer:${layers[layers.length - 1].id}`;
+    } else if (notes.length > 1) {
+      const i = Math.max(0, notes.findIndex(e => e.id === doc.id));
+      const older = i + 1 < notes.length;
+      before = `note:${notes[older ? i + 1 : i].id}`;
+      after = `note:${notes[older ? i : i - 1].id}`;
+    } else {
+      toast('Take two screenshots first – compare needs a before and an after');
+      return;
+    }
+    showGallery(false);
+    clip.pause();
+    document.body.classList.add('show-compare');
+    $('#btn-compare').classList.add('on');
+    await compare.open(before, after);
   }
 
   // ------------------------------------------------------------------ copy & export
   async function copyImage(original = false) {
-    if (doc.kind === 'video') { toast('Use Save As for recordings'); return; }
     if (editor.isEmpty()) { toast('Nothing to copy yet'); return; }
+    const video = doc.kind === 'video';
+    if (video && !assets.videoFrame(doc)) { toast('The video is still loading'); return; }
     editor.finishTextEdit();
     await assets.whenLoaded(doc);
     const area = original ? imageBounds(doc)! : doc.crop;
-    const c = renderToCanvas(doc, assets, { annotations: !original, area });
+    const c = renderToCanvas(doc, assets, { annotations: !original, area, time: editor.visibleTime() });
     try {
       await p.copyImage(c);
       flashCopy();
-      toast(original ? 'Original screenshot copied' : 'Image copied');
+      toast(video ? (original ? 'Original frame copied' : `Frame at ${fmtTime(clip.time, true)} copied`) : original ? 'Original screenshot copied' : 'Image copied');
     } catch (e) { toast(`Copy failed: ${e}`, 'err'); }
   }
 
@@ -333,8 +523,10 @@ export async function startApp(p: Platform) {
     editor.finishTextEdit();
     const ms = markersInOrder(doc).filter(m => m.text.trim());
     if (!ms.length) { toast('Add numbered markers (N) with text first'); return; }
-    const text = ms.map((m, i) => `${i + 1}. ${m.text.trim().replace(/\n/g, '\n   ')}`).join('\n');
-    const html = `<ol>${ms.map(m => `<li>${esc(m.text.trim()).replace(/\n/g, '<br>')}</li>`).join('')}</ol>`;
+    // Video notes: prefix each note with when it appears.
+    const at = (m: MarkerShape) => doc.kind === 'video' ? `[${fmtTime(m.t0 ?? 0)}] ` : '';
+    const text = ms.map((m, i) => `${i + 1}. ${at(m)}${m.text.trim().replace(/\n/g, '\n   ')}`).join('\n');
+    const html = `<ol>${ms.map(m => `<li>${esc(at(m))}${esc(m.text.trim()).replace(/\n/g, '<br>')}</li>`).join('')}</ol>`;
     try {
       await p.copyText(text, html);
       flashCopy();
@@ -366,14 +558,7 @@ export async function startApp(p: Platform) {
   async function saveAs() {
     if (editor.isEmpty() && doc.kind === 'image') return;
     const base = doc.title.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'SnapNote';
-    if (doc.kind === 'video') {
-      const ok = await p.saveAs(`${base}.webm`, 'video', async () => {
-        const r = await fetch(await p.fileUrl(doc.id, doc.video!));
-        return new Uint8Array(await r.arrayBuffer());
-      });
-      if (ok) toast('Saved');
-      return;
-    }
+    if (doc.kind === 'video') { editor.finishTextEdit(); await saveVideo(false); return; }
     editor.finishTextEdit();
     await assets.whenLoaded(doc);
     const ok = await p.saveAs(`${base}.png`, 'image', async ext => {
@@ -423,8 +608,10 @@ export async function startApp(p: Platform) {
   });
   $('#btn-capture').addEventListener('click', () => void capture(false));
   $('#btn-append').addEventListener('click', () => void capture(true));
+  $('#btn-compare').addEventListener('click', () => void startCompare());
   $('#btn-video').addEventListener('click', () => void toggleRecording());
   $('#rec-stop').addEventListener('click', () => recorder.stop());
+  $('#export-cancel').addEventListener('click', () => exportJob?.cancel());
   $('#btn-undo').addEventListener('click', () => editor.undo());
   $('#btn-redo').addEventListener('click', () => editor.redo());
   $('#btn-copy').addEventListener('click', () => void copyImage());
@@ -482,6 +669,7 @@ export async function startApp(p: Platform) {
     if (a === 'text') void copyText();
     if (a === 'original') void copyImage(true);
     if (a === 'save') void saveAs();
+    if (a === 'save-original') void saveVideo(true);
   });
 
   // window controls
@@ -540,7 +728,7 @@ export async function startApp(p: Platform) {
   function showGallery(on: boolean) {
     document.body.classList.toggle('show-gallery', on);
     $('#btn-gallery').classList.toggle('on', on);
-    if (on) { gallery.set(entries); requestAnimationFrame(() => gallery.focusSearch()); }
+    if (on) { compare.close(); gallery.set(entries); requestAnimationFrame(() => gallery.focusSearch()); }
     else editor.canvas.focus();
   }
 
@@ -693,6 +881,7 @@ export async function startApp(p: Platform) {
   }
 
   // ------------------------------------------------------------------ keyboard
+  let spaceArmed = false;
   window.addEventListener('keydown', e => {
     const t = e.target instanceof HTMLElement ? e.target : document.body;
     if (t.closest('input,textarea,select') || editor.isEditingText) return;
@@ -709,7 +898,26 @@ export async function startApp(p: Platform) {
       if (mod && k === 'f') { e.preventDefault(); gallery.focusSearch(); }
       return;
     }
-    if (e.key === ' ' && !e.repeat) { editor.setSpace(true); e.preventDefault(); return; }
+    if (compare.isOpen) {
+      if (mod && k === 'd' && e.shiftKey) { e.preventDefault(); compare.close(); }
+      else if (compare.key(e)) e.preventDefault();
+      return;
+    }
+    if (e.key === ' ') { if (!e.repeat) { spaceArmed = true; editor.spaceUsed = false; editor.setSpace(true); } e.preventDefault(); return; }
+    const video = doc.kind === 'video' && !mod && !e.altKey;
+    if (video) {
+      // Player keys. Arrows seek when nothing is selected (otherwise they nudge).
+      const none = !editor.selection.size;
+      if (k === 'k') { clip.toggle(); return; }
+      if (e.key === ',' || e.key === '.') { e.preventDefault(); clip.step(e.key === '.' ? 1 : -1); return; }
+      if (none && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        clip.seek(clip.time + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+        return;
+      }
+      if (e.key === 'Home') { clip.seek(0); return; }
+      if (e.key === 'End') { clip.seek(clip.duration); return; }
+    }
     if (mod) {
       const handled = true;
       if (k === 'z' && !e.shiftKey) editor.undo();
@@ -720,6 +928,7 @@ export async function startApp(p: Platform) {
       else if (k === 's') void saveAs();
       else if (k === 'n' && e.shiftKey) void capture(true);
       else if (k === 'n') void capture(false);
+      else if (k === 'd' && e.shiftKey) void startCompare();
       else if (k === 'j' || k === 'd') editor.duplicateSelected();
       else if (k === 'a') editor.selectAll();
       else if (k === 'h') showGallery(true);
@@ -767,7 +976,13 @@ export async function startApp(p: Platform) {
     else if (k === 'm') editor.setTool('rect');
     else if (k === 'o') editor.setTool('ellipse');
   });
-  window.addEventListener('keyup', e => { if (e.key === ' ') editor.setSpace(false); });
+  window.addEventListener('keyup', e => {
+    if (e.key !== ' ') return;
+    editor.setSpace(false);
+    // A tap of Space (no panning) plays / pauses a video.
+    if (spaceArmed && doc.kind === 'video' && !editor.spaceUsed && !editor.isEditingText) clip.toggle();
+    spaceArmed = false;
+  });
   window.addEventListener('contextmenu', e => { if (!(e.target as HTMLElement).closest('input,textarea')) e.preventDefault(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => editor.readColors());
   window.addEventListener('snapnote-theme', () => editor.readColors());
@@ -824,6 +1039,9 @@ function shortcutTable(): string {
     [`${MOD}+J`, 'Duplicate layer'], [`${MOD}+↑ / ↓  or  ${MOD}+] / [`, 'Bring forward / send backward (Shift: front / back)'],
     ['Space + drag', 'Pan'], [`${MOD}+wheel`, 'Zoom'], [`${MOD}+0 / ${MOD}+1`, 'Fit / 100%'],
     ['Tab', 'Focus mode (hide chrome)'], [`${MOD}+H`, 'History'],
+    [`${MOD}+Shift+D`, 'Compare two screenshots (A auto-align · H highlight changes · S swap)'],
+    ['Space (tap) / K', 'Video: play / pause'], [', / .', 'Video: previous / next frame'],
+    ['← / → (nothing selected)', 'Video: seek 1 s (Shift: 5 s)'], ['Home / End', 'Video: start / end'],
   ];
   return rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('');
 }
@@ -842,6 +1060,7 @@ function shell(p: Platform): string {
         </div>
         ${tb('btn-video', 'video', 'Record', 'Record the screen')}
         ${tb('btn-append', 'append', 'Append', `Capture and append to this SnapNote (${MOD}+Shift+N)`)}
+        ${tb('btn-compare', 'compare', 'Compare', `Compare two screenshots with a slider (${MOD}+Shift+D)`)}
       </div>
       <div class="group compact">
         <button class="tb icon-only" id="btn-undo" title="Undo (${MOD}+Z)">${icon('undo', 18)}</button>
@@ -876,7 +1095,7 @@ function shell(p: Platform): string {
 
       <main class="stage" id="stage">
         <div id="canvas-host"></div>
-        <div id="video-view"></div>
+        <div class="timeline" id="timeline"></div>
         <div class="ctxbar" id="ctxbar"></div>
         <div class="empty-state">
           <div class="empty-card">
@@ -935,7 +1154,9 @@ function shell(p: Platform): string {
     <button class="menu-item" data-act="original">${icon('image', 16)}<span>Copy original</span><kbd>${MOD}+Alt+C</kbd></button>
     <div class="menu-sep"></div>
     <button class="menu-item" data-act="save">${icon('save', 16)}<span>Save as…</span><kbd>${MOD}+S</kbd></button>
+    <button class="menu-item video-only" data-act="save-original">${icon('video', 16)}<span>Save original video…</span></button>
   </div>
+  <div class="recbar" id="exportbar"><span class="spin"></span><span id="export-text">Exporting video…</span><button id="export-cancel">Cancel</button></div>
   <div class="recbar" id="recbar"><span class="dot"></span><span id="rec-time">00:00</span><button id="rec-stop">${icon('stop', 14)} Stop</button></div>
   <div class="overlay-modal" id="settings"></div>`;
 }

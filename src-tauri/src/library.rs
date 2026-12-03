@@ -180,6 +180,52 @@ pub struct CloudFolder {
     path: String,
 }
 
+/// Localized names Google Drive for desktop gives the "My Drive" folder.
+const GOOGLE_MY_DRIVE_NAMES: &[&str] = &[
+    "My Drive",
+    "Min disk",       // Swedish, Norwegian
+    "Mit drev",       // Danish
+    "Oma Drive",      // Finnish
+    "Meine Ablage",   // German
+    "Mon Drive",      // French
+    "Mi unidad",      // Spanish
+    "Il mio Drive",   // Italian
+    "Meu Drive",      // Portuguese
+    "Mijn Drive",     // Dutch
+    "Mój dysk",       // Polish
+    "Můj disk",       // Czech
+    "Saját meghajtó", // Hungarian
+    "Drive'ım",       // Turkish
+    "Мой диск",       // Russian
+    "マイドライブ",   // Japanese
+    "내 드라이브",    // Korean
+    "我的云端硬盘",   // Chinese (Simplified)
+    "我的雲端硬碟",   // Chinese (Traditional)
+];
+
+/// "My Drive" folders inside a Google Drive root. Known localized names are
+/// matched first; if none match but the root carries Google Drive's own marker
+/// folder, every visible sub-folder is offered (covers languages not listed).
+fn google_my_drive_dirs(root: &Path) -> Vec<PathBuf> {
+    let known: Vec<PathBuf> = GOOGLE_MY_DRIVE_NAMES
+        .iter()
+        .map(|n| root.join(n))
+        .filter(|p| p.is_dir())
+        .collect();
+    if !known.is_empty() || !root.join(".shortcut-targets-by-id").is_dir() {
+        return known;
+    }
+    fs::read_dir(root)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Find local sync folders of common cloud drives.
 fn detect_cloud_folders(app: &AppHandle) -> Vec<CloudFolder> {
     let mut found = Vec::new();
@@ -189,12 +235,20 @@ fn detect_cloud_folders(app: &AppHandle) -> Vec<CloudFolder> {
             found.push(CloudFolder { name: name.into(), path: p.to_string_lossy().into() });
         }
     };
-    // Google Drive for desktop
-    for letter in ['G', 'H', 'I'] {
-        push("Google Drive", PathBuf::from(format!("{letter}:\\My Drive")));
+    // Google Drive for desktop: a virtual drive (G: by default, but the user can
+    // pick any letter) whose "My Drive" folder is named in the UI language.
+    for letter in 'D'..='Z' {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        for p in google_my_drive_dirs(&root) {
+            push("Google Drive", p);
+        }
     }
-    push("Google Drive", home.join("Google Drive").join("My Drive"));
-    push("Google Drive", home.join("My Drive"));
+    for p in google_my_drive_dirs(&home.join("Google Drive")) {
+        push("Google Drive", p);
+    }
+    for name in GOOGLE_MY_DRIVE_NAMES {
+        push("Google Drive", home.join(name));
+    }
     // Dropbox
     push("Dropbox", home.join("Dropbox"));
     // OneDrive (Windows sets these env vars)
@@ -210,7 +264,9 @@ fn detect_cloud_folders(app: &AppHandle) -> Vec<CloudFolder> {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             if n.starts_with("GoogleDrive") {
-                push("Google Drive", e.path().join("My Drive"));
+                for p in google_my_drive_dirs(&e.path()) {
+                    push("Google Drive", p);
+                }
             } else if n.starts_with("Dropbox") {
                 push("Dropbox", e.path());
             } else if n.starts_with("OneDrive") {
@@ -397,7 +453,8 @@ pub async fn save_as_dialog(
     use tauri_plugin_dialog::DialogExt;
     let mut d = app.dialog().file().set_file_name(&default_name);
     d = match kind.as_str() {
-        "video" => d.add_filter("WebM video", &["webm"]),
+        "video" => d.add_filter("MP4 video", &["mp4"]).add_filter("WebM video", &["webm"]),
+        "video-webm" => d.add_filter("WebM video", &["webm"]),
         _ => d.add_filter("PNG image", &["png"]).add_filter("JPEG image", &["jpg", "jpeg"]),
     };
     let Some(fp) = d.blocking_save_file() else {
