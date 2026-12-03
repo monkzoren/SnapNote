@@ -1,12 +1,13 @@
 import { Editor } from './editor/editor';
 import { Assets, renderToCanvas } from './editor/render';
 import {
-  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, type MarkerShape,
+  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, type MarkerShape, type ImageShape,
 } from './editor/doc';
 import { canvasBytes, type Platform, type Entry, type CaptureMode, type LibraryInfo } from './platform';
 import { icon } from './ui/icons';
 import { $, $$, h, esc, toast, popup } from './ui/dom';
 import { Strip, Gallery, matches } from './ui/history';
+import { CompareView, type CompareSource } from './ui/compare';
 import {
   renderLayers, bindLayers, renderAnnotations, bindAnnotations, renderContextBar, bindContextBar,
 } from './ui/panels';
@@ -170,6 +171,7 @@ export async function startApp(p: Platform) {
   }
 
   async function openNote(id: string) {
+    compare.close();
     if (id === doc.id) return;
     await flush();
     const d = await p.loadNote(id);
@@ -217,6 +219,7 @@ export async function startApp(p: Platform) {
     const raw = await p.takeCapture();
     const bmp = await createImageBitmap(new ImageData(raw.data as any, raw.width, raw.height));
     const src = `${d.imageId}.png`;
+    compare.close();
     if (!(d.append && d.noteId === doc.id)) {
       await flush();
       assets.clear();
@@ -235,6 +238,7 @@ export async function startApp(p: Platform) {
 
   /** Paste / drop an image file: new note if empty, otherwise append. */
   async function addExternalImage(blob: Blob) {
+    compare.close();
     const bmp = await createImageBitmap(blob);
     const c = document.createElement('canvas');
     c.width = bmp.width; c.height = bmp.height;
@@ -312,6 +316,88 @@ export async function startApp(p: Platform) {
     if (doc.kind !== 'video' || !doc.video) { host.innerHTML = ''; return; }
     const url = await p.fileUrl(doc.id, doc.video, Date.now());
     host.innerHTML = `<video controls src="${url}"></video>`;
+  }
+
+  // ------------------------------------------------------------------ compare
+  const COMPARE_HISTORY = 80; // most recent snaps offered in the pickers
+  function imageLayers() {
+    return doc.kind === 'image' ? doc.shapes.filter(s => s.type === 'image') as ImageShape[] : [];
+  }
+  /** A whole snap as one image: its screenshots without annotations. */
+  async function noteImage(id: string): Promise<HTMLCanvasElement> {
+    if (id === doc.id) {
+      await assets.whenLoaded(doc);
+      return renderToCanvas(doc, assets, { annotations: false });
+    }
+    const d = await p.loadNote(id);
+    if (!d) throw new Error('Snap not found');
+    const a = new Assets(src => p.fileUrl(id, src));
+    await a.whenLoaded(d);
+    return renderToCanvas(d, a, { annotations: false });
+  }
+  function compareSources(): CompareSource[] {
+    const out: CompareSource[] = [];
+    const layers = imageLayers();
+    if (layers.length > 1) {
+      for (const s of layers) {
+        out.push({
+          key: `layer:${s.id}`, title: s.name, sub: `${s.nw}×${s.nh}`, group: 'Screenshots in this snap',
+          async load() {
+            await assets.whenLoaded(doc);
+            const img = assets.get(s.src);
+            if (!img) throw new Error('Screenshot not found');
+            const c = document.createElement('canvas');
+            c.width = s.nw; c.height = s.nh;
+            c.getContext('2d')!.drawImage(img, 0, 0, s.nw, s.nh);
+            return c;
+          },
+        });
+      }
+    }
+    for (const e of entries.filter(e => e.kind === 'image').slice(0, COMPARE_HISTORY)) {
+      out.push({
+        key: `note:${e.id}`, title: e.title, group: 'History',
+        // With seconds: two snaps taken moments apart share a title.
+        sub: `${new Date(e.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}${e.width ? ` · ${e.width}×${e.height}` : ''}`,
+        thumb: () => thumbUrl(e),
+        load: () => noteImage(e.id),
+      });
+    }
+    return out;
+  }
+  const compare = new CompareView(stage, {
+    sources: compareSources,
+    copy: c => p.copyImage(c),
+    onClose: () => {
+      document.body.classList.remove('show-compare');
+      $('#btn-compare').classList.remove('on');
+      editor.canvas.focus();
+    },
+  });
+  /** Appended screenshots in this snap if there are any, otherwise this snap against the one before it. */
+  async function startCompare() {
+    if (compare.isOpen) { compare.close(); return; }
+    editor.finishTextEdit();
+    await flush();
+    const layers = imageLayers();
+    const notes = entries.filter(e => e.kind === 'image').slice(0, COMPARE_HISTORY);
+    let before = '', after = '';
+    if (layers.length > 1) {
+      before = `layer:${layers[layers.length - 2].id}`;
+      after = `layer:${layers[layers.length - 1].id}`;
+    } else if (notes.length > 1) {
+      const i = Math.max(0, notes.findIndex(e => e.id === doc.id));
+      const older = i + 1 < notes.length;
+      before = `note:${notes[older ? i + 1 : i].id}`;
+      after = `note:${notes[older ? i : i - 1].id}`;
+    } else {
+      toast('Take two screenshots first – compare needs a before and an after');
+      return;
+    }
+    showGallery(false);
+    document.body.classList.add('show-compare');
+    $('#btn-compare').classList.add('on');
+    await compare.open(before, after);
   }
 
   // ------------------------------------------------------------------ copy & export
@@ -423,6 +509,7 @@ export async function startApp(p: Platform) {
   });
   $('#btn-capture').addEventListener('click', () => void capture(false));
   $('#btn-append').addEventListener('click', () => void capture(true));
+  $('#btn-compare').addEventListener('click', () => void startCompare());
   $('#btn-video').addEventListener('click', () => void toggleRecording());
   $('#rec-stop').addEventListener('click', () => recorder.stop());
   $('#btn-undo').addEventListener('click', () => editor.undo());
@@ -540,7 +627,7 @@ export async function startApp(p: Platform) {
   function showGallery(on: boolean) {
     document.body.classList.toggle('show-gallery', on);
     $('#btn-gallery').classList.toggle('on', on);
-    if (on) { gallery.set(entries); requestAnimationFrame(() => gallery.focusSearch()); }
+    if (on) { compare.close(); gallery.set(entries); requestAnimationFrame(() => gallery.focusSearch()); }
     else editor.canvas.focus();
   }
 
@@ -709,6 +796,11 @@ export async function startApp(p: Platform) {
       if (mod && k === 'f') { e.preventDefault(); gallery.focusSearch(); }
       return;
     }
+    if (compare.isOpen) {
+      if (mod && k === 'd' && e.shiftKey) { e.preventDefault(); compare.close(); }
+      else if (compare.key(e)) e.preventDefault();
+      return;
+    }
     if (e.key === ' ' && !e.repeat) { editor.setSpace(true); e.preventDefault(); return; }
     if (mod) {
       const handled = true;
@@ -720,6 +812,7 @@ export async function startApp(p: Platform) {
       else if (k === 's') void saveAs();
       else if (k === 'n' && e.shiftKey) void capture(true);
       else if (k === 'n') void capture(false);
+      else if (k === 'd' && e.shiftKey) void startCompare();
       else if (k === 'j' || k === 'd') editor.duplicateSelected();
       else if (k === 'a') editor.selectAll();
       else if (k === 'h') showGallery(true);
@@ -824,6 +917,7 @@ function shortcutTable(): string {
     [`${MOD}+J`, 'Duplicate layer'], [`${MOD}+↑ / ↓  or  ${MOD}+] / [`, 'Bring forward / send backward (Shift: front / back)'],
     ['Space + drag', 'Pan'], [`${MOD}+wheel`, 'Zoom'], [`${MOD}+0 / ${MOD}+1`, 'Fit / 100%'],
     ['Tab', 'Focus mode (hide chrome)'], [`${MOD}+H`, 'History'],
+    [`${MOD}+Shift+D`, 'Compare two screenshots (A auto-align · H highlight changes · S swap)'],
   ];
   return rows.map(([k, v]) => `<div><kbd>${esc(k)}</kbd><span>${esc(v)}</span></div>`).join('');
 }
@@ -842,6 +936,7 @@ function shell(p: Platform): string {
         </div>
         ${tb('btn-video', 'video', 'Record', 'Record the screen')}
         ${tb('btn-append', 'append', 'Append', `Capture and append to this SnapNote (${MOD}+Shift+N)`)}
+        ${tb('btn-compare', 'compare', 'Compare', `Compare two screenshots with a slider (${MOD}+Shift+D)`)}
       </div>
       <div class="group compact">
         <button class="tb icon-only" id="btn-undo" title="Undo (${MOD}+Z)">${icon('undo', 18)}</button>

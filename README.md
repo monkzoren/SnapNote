@@ -11,6 +11,7 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | **Capture** | Rectangle, window, free-form and full-screen snips on every monitor, with an optional 3/5/10 s delay. Replaces Snipping Tool on Windows: <kbd>Win+Shift+S</kbd> and <kbd>Print Screen</kbd> open SnapNote, plus a configurable shortcut (default <kbd>Alt+Shift+S</kbd>). Starts with Windows in the tray. Optional quick mode: copy + save without opening the editor. New captures are copied to the clipboard automatically, like Snipping Tool. |
 | **Record** | Screen recording to WebM through the system screen-share picker. |
 | **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
+| **Compare** | Put two screenshots on top of each other and drag a divider between Before and After. SnapNote lines them up by their content automatically (different snip areas, changed content, even a different display scaling), can highlight the changed pixels, and copies the comparison as an image. Pick any two snaps from history, or two screenshots appended into one note. |
 | **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
 | **Tools** | Select, crop (non-destructive), arrow, line, rectangle, ellipse, brush, highlighter, text, numbered marker, blur/pixelate. |
 | **Numbered markers** | Click to drop ①, ②, ③… then type the note. Numbers stay sequential when you delete or reorder (drag in the Annotations list). |
@@ -36,6 +37,8 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo | Ctrl+J | Duplicate layer |
 | Ctrl+] / Ctrl+[ | Bring forward / send backward (Shift: to front/back) | Alt+drag | Duplicate while moving |
 | Space+drag | Pan | Ctrl+wheel | Zoom |
+| Ctrl+Shift+D | Compare two screenshots | A / H / S / R (in compare) | Auto-align / highlight changes / swap / reset |
+| Alt+drag, Alt+arrows (in compare) | Move the After image by hand | ← / → (in compare) | Move the divider |
 | Ctrl+0 / Ctrl+1 | Fit / 100 % | Ctrl+H | History |
 | Shift while drawing | Square / circle / 15° angles / straight brush line | Alt while drawing | From centre |
 
@@ -76,7 +79,8 @@ src/                    front end (TypeScript)
   editor/doc.ts         document model (shapes, layers, crop)
   editor/render.ts      drawing, blur cache, export
   editor/editor.ts      interaction: tools, selection/transform, undo
-  ui/                   panels, history strip + gallery, icons
+  compare/align.ts      content-based alignment of two screenshots (phase correlation + refinement)
+  ui/                   panels, history strip + gallery, compare view, icons
   overlay.ts            the full-screen selection overlay
   platform.ts           backend bridge (Tauri / browser fallback)
 src-tauri/src/          backend (Rust)
