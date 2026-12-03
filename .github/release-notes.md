@@ -1,4 +1,20 @@
-SnapNote 0.1.5
+SnapNote 0.1.8
+
+## What's new in 0.1.8
+- **Compare two screenshots**: the new **Compare** button (Ctrl+Shift+D) puts a Before and an After on top of each other with a divider you drag between them. It compares the current snap with the one taken before it, or the last two screenshots of a snap you appended to; pick any other snap from the Before / After menus.
+- **Auto-align**: the two images are lined up by their content, so it works when the snip areas differ, when part of the content changed, and when the display scaling differed (100 / 125 / 150 / 175 / 200 %). Press **A** to run it again; **Alt+drag** or **Alt+arrow keys** adjust by hand.
+- **Changes** (H) tints every pixel that differs and shows how much changed. **Copy** puts the comparison on the clipboard.
+
+## What's new in 0.1.7
+- **Annotate videos**: recordings open in the editor, so arrows, shapes, text, numbered markers, brush and blur all work on video. Blur follows the moving picture.
+- **Timeline** under the video: play, scrub, and one bar per annotation. Drag a bar to choose when it shows, or use *Start here / End here / Whole clip*. New annotations show for 3 s from where you paused; blur covers the whole clip.
+- **Export video as MP4** (or WebM) with the annotations burned in, the crop applied and the sound kept. *Save original video* keeps the recording as it was.
+- Quick Copy copies the current video frame with its annotations; Copy Text adds each note's timestamp.
+- Video keys: tap **Space** or **K** to play/pause, **,** and **.** step a frame, **← / →** seek when nothing is selected, **Home / End**.
+- Fixed: older recordings opened at thumbnail size.
+
+## What's new in 0.1.6
+- Fixed: **Google Drive wasn't detected** when Windows isn't in English (e.g. "Min disk", "Meine Ablage", "Mon Drive") or when Drive uses a letter other than G:. Settings now offers Google Drive, and the top bar shows "Synced folder".
 
 ## What's new in 0.1.5
 - **Auto-updates**: SnapNote checks GitHub for new releases at startup and every 6 hours. An "Update" button appears in the top bar – one click downloads, verifies and installs it, then restarts. Settings → Updates has "Check for updates" and an on/off switch.

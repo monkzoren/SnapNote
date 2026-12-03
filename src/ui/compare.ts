@@ -292,10 +292,6 @@ export class CompareView {
     ctx.imageSmoothingEnabled = v.zoom < 1 || this.tx.scale !== 1;
     ctx.imageSmoothingQuality = 'high';
     const bd = this.bounds();
-    ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 24 / v.zoom; ctx.shadowOffsetY = 6 * this.dpr;
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, this.before.img.width, this.before.img.height);
-    ctx.shadowColor = 'transparent';
     this.paint(ctx, (sx - v.x) / v.zoom, bd.y - 1, bd.y + bd.h + 1);
 
     // Divider + handle, in screen space.

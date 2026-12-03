@@ -12,6 +12,9 @@ interface Base {
   visible: boolean;
   locked: boolean;
   opacity: number; // 0..1
+  /** Video notes only: shown from t0 to t1 (seconds). Missing = from the start / to the end. */
+  t0?: number;
+  t1?: number;
 }
 
 /** Shapes positioned by a frame: x,y = top-left, w,h size, rot = radians around centre. */
@@ -59,6 +62,10 @@ export interface Doc {
   created: number;
   kind: 'image' | 'video';
   video?: string;
+  /** Video notes: frame size and length (filled in once the video has loaded). */
+  vw?: number;
+  vh?: number;
+  duration?: number;
   shapes: Shape[]; // bottom → top
   crop: Rect;
   /** Canvas follows the screenshot layers until the user crops by hand. */
@@ -105,14 +112,31 @@ export function markerNumber(doc: Doc, m: MarkerShape): number {
   return n;
 }
 
-/** Bounding box of all image layers (the "original" capture area). */
+/** Bounding box of all image layers (the "original" capture area); the frame for videos. */
 export function imageBounds(doc: Doc): Rect | null {
+  if (doc.kind === 'video') return doc.vw && doc.vh ? { x: 0, y: 0, w: doc.vw, h: doc.vh } : null;
   let r: Rect | null = null;
   for (const s of doc.shapes) {
     if (s.type !== 'image') continue;
     r = r ? union(r, s) : { x: s.x, y: s.y, w: s.w, h: s.h };
   }
   return r;
+}
+
+/** Is the shape on screen at time t (seconds)? Image notes pass no time: always. */
+export function activeAt(s: Shape, t: number | undefined): boolean {
+  if (t === undefined) return true;
+  return (s.t0 === undefined || t >= s.t0 - 1e-3) && (s.t1 === undefined || t < s.t1);
+}
+
+export function hasTiming(s: Shape) {
+  return s.t0 !== undefined || s.t1 !== undefined;
+}
+
+export function fmtTime(t: number, tenths = false): string {
+  if (!isFinite(t)) t = 0;
+  const m = Math.floor(t / 60), sec = t - m * 60;
+  return tenths ? `${m}:${sec.toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.floor(sec)).padStart(2, '0')}`;
 }
 
 export function union(a: Rect, b: Rect): Rect {
