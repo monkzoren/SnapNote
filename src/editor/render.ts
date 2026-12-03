@@ -34,6 +34,10 @@ export class Assets {
         const url = await this.resolve(src);
         if (!url) return;
         const el = new Image();
+        // Note files come from the asset protocol (a different origin from the
+        // app). Without a CORS load, drawing them taints the canvas and
+        // toBlob/getImageData throw on save, copy and export.
+        el.crossOrigin = 'anonymous';
         el.decoding = 'async';
         el.src = url;
         await el.decode();
