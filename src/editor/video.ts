@@ -157,6 +157,30 @@ export class VideoClip {
   }
 }
 
+export type VideoFormat = 'webm' | 'mp4';
+
+const MIMES: Record<VideoFormat, string[]> = {
+  // H.264 + AAC plays everywhere (QuickTime, Windows, Slack, Teams). Builds
+  // without an AAC encoder (open-source Chromium) fall back to H.264 + Opus.
+  mp4: [
+    'video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=avc1,opus', 'video/mp4',
+  ],
+  webm: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'],
+};
+
+/** The MediaRecorder type used for a format, or null if this WebView can't encode it. */
+export function exportMime(format: VideoFormat): string | null {
+  if (typeof MediaRecorder === 'undefined') return null;
+  return MIMES[format].find(m => MediaRecorder.isTypeSupported(m)) ?? null;
+}
+
+export interface ExportOptions {
+  format: VideoFormat;
+  /** Leave out annotations and crop: just re-encode the recording. */
+  original?: boolean;
+}
+
 export interface ExportJob {
   promise: Promise<Blob | null>;
   cancel(): void;
@@ -167,7 +191,7 @@ export interface ExportJob {
  * time through a canvas and MediaRecorder; audio is routed through Web Audio
  * so it is recorded without being heard.
  */
-export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise<string>, onProgress: (f: number) => void): ExportJob {
+export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise<string>, onProgress: (f: number) => void, opts: ExportOptions = { format: 'webm' }): ExportJob {
   let cancelled = false;
   let stop = () => {};
   const promise = (async () => {
@@ -181,7 +205,9 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     await seekTo(v, 0);
     assets.video = v;
 
-    const area = doc.crop;
+    const mime = exportMime(opts.format);
+    if (!mime) throw new Error(`${opts.format.toUpperCase()} export isn't supported on this system`);
+    const area = opts.original ? { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight } : doc.crop;
     const c = document.createElement('canvas');
     // Even sizes keep every encoder happy.
     c.width = Math.max(2, Math.round(area.w / 2) * 2);
@@ -195,7 +221,7 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
       ctx.fillRect(0, 0, c.width, c.height);
       ctx.setTransform(sx, 0, 0, sy, -area.x * sx, -area.y * sy);
       ctx.imageSmoothingQuality = 'high';
-      drawDoc(ctx, doc, assets, { time: Math.min(v.currentTime, Math.max(0, duration - 1e-3)) });
+      drawDoc(ctx, doc, assets, { time: Math.min(v.currentTime, Math.max(0, duration - 1e-3)), annotations: !opts.original });
     };
     draw();
 
@@ -217,8 +243,6 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
       console.warn('export without audio', e);
     }
 
-    const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
-      .find(m => MediaRecorder.isTypeSupported(m)) ?? '';
     const rec = new MediaRecorder(out, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
@@ -250,7 +274,7 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     void audio?.close();
     if (cancelled) return null;
     onProgress(1);
-    return new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+    return new Blob(chunks, { type: rec.mimeType || mime });
   })();
   return { promise, cancel: () => { cancelled = true; stop(); } };
 }

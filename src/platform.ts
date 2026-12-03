@@ -62,7 +62,8 @@ export interface Platform {
   copyImage(c: HTMLCanvasElement): Promise<void>;
   copyText(text: string, html: string): Promise<void>;
   /** Shows a save dialog, then asks `encode` for the bytes in the chosen format (by extension). */
-  saveAs(defaultName: string, kind: 'image' | 'video', encode: (ext: string) => Promise<Uint8Array | null>): Promise<boolean>;
+  /** kind 'video' offers MP4 and WebM, 'video-webm' only WebM (MP4 can't be encoded here). */
+  saveAs(defaultName: string, kind: 'image' | 'video' | 'video-webm', encode: (ext: string) => Promise<Uint8Array | null>): Promise<boolean>;
   libraryInfo(): Promise<LibraryInfo>;
   setLibraryDir(path: string, migrate: boolean): Promise<Entry[]>;
   pickFolder(): Promise<string | null>;

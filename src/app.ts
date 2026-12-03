@@ -1,5 +1,5 @@
 import { Editor } from './editor/editor';
-import { VideoClip, exportVideo } from './editor/video';
+import { VideoClip, exportVideo, exportMime, type VideoFormat } from './editor/video';
 import { Timeline } from './ui/timeline';
 import { Assets, renderToCanvas } from './editor/render';
 import {
@@ -372,7 +372,7 @@ export async function startApp(p: Platform) {
   let exportJob: ReturnType<typeof exportVideo> | null = null;
   const hasAnnotations = () => doc.shapes.some(s => s.visible && s.type !== 'image');
 
-  async function exportAnnotated(): Promise<Uint8Array | null> {
+  async function exportAnnotated(format: VideoFormat, original = false): Promise<Uint8Array | null> {
     if (exportJob) return null;
     const bar = $('#exportbar');
     const label = $('#export-text');
@@ -380,7 +380,9 @@ export async function startApp(p: Platform) {
     bar.classList.add('show');
     clip.pause();
     const snap = structuredClone(doc);
-    const job = exportVideo(snap, src => p.fileUrl(snap.id, src), f => { label.textContent = `Exporting video… ${Math.round(f * 100)}%`; });
+    const name = format.toUpperCase();
+    label.textContent = `Exporting ${name}… 0%`;
+    const job = exportVideo(snap, src => p.fileUrl(snap.id, src), f => { label.textContent = `Exporting ${name}… ${Math.round(f * 100)}%`; }, { format, original });
     exportJob = job;
     try {
       const blob = await job.promise;
@@ -401,12 +403,17 @@ export async function startApp(p: Platform) {
     const frame = imageBounds(doc);
     const cropped = !!frame && (doc.crop.x !== frame.x || doc.crop.y !== frame.y || doc.crop.w !== frame.w || doc.crop.h !== frame.h);
     const raw = original || (!hasAnnotations() && !cropped);
-    const ok = await p.saveAs(`${base}.webm`, 'video', async () => {
-      if (!raw) return exportAnnotated();
+    // MP4 (H.264) is the default where the WebView can encode it: it plays everywhere.
+    const mp4 = !!exportMime('mp4');
+    let format: VideoFormat = 'webm';
+    const ok = await p.saveAs(`${base}.${mp4 ? 'mp4' : 'webm'}`, mp4 ? 'video' : 'video-webm', async ext => {
+      format = ext === 'mp4' && mp4 ? 'mp4' : 'webm';
+      // Recordings are WebM: an MP4 always needs a re-encode.
+      if (!raw || format === 'mp4') return exportAnnotated(format, original);
       const r = await fetch(await p.fileUrl(doc.id, doc.video!));
       return new Uint8Array(await r.arrayBuffer());
     });
-    if (ok) toast(raw ? 'Saved' : 'Annotated video saved');
+    if (ok) toast(`${raw ? 'Video' : 'Annotated video'} saved as ${format.toUpperCase()}`);
   }
 
   // ------------------------------------------------------------------ copy & export
