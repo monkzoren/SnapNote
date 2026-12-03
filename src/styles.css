@@ -84,7 +84,8 @@ kbd {
 .small { font-size: 12px; }
 
 /* ------------------------------------------------------------------ layout */
-.app { position: relative; height: 100%; display: grid; grid-template-rows: 56px 1fr auto; }
+/* minmax(0, 1fr): the column tracks the window, not its widest child (the pinned history strip is thousands of px of cards). */
+.app { position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr) auto; }
 .body { position: relative; display: grid; grid-template-columns: auto 1fr auto; min-height: 0; padding: 0 8px 8px; gap: 8px; }
 
 /* ------------------------------------------------------------------ top bar */
@@ -344,8 +345,8 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 .search:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: 0; color: var(--text); user-select: text; -webkit-user-select: text; }
 .search.small { height: 28px; max-width: 420px; margin-left: auto; }
-.strip-wrap { display: flex; align-items: center; gap: 4px; }
-.strip { flex: 1; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 92px; }
+.strip-wrap { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.strip { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 92px; }
 .strip::-webkit-scrollbar { display: none; }
 .strip-inner { position: relative; height: 100%; }
 .strip-inner.empty::after { content: 'Your captures will appear here.'; color: var(--text-3); position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; }
