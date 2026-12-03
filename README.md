@@ -1,6 +1,20 @@
 # SnapNote
 
-Capture → annotate → share. A fast, minimal screenshot and feedback tool: everything Snipping Tool does, plus a snap history, layers, numbered feedback markers, blur, append, and one-click copy of the image *or* the feedback as a numbered list.
+Capture → annotate → share. A fast, minimal screenshot and feedback tool: everything Snipping Tool does, plus a snap history, layers, numbered feedback markers, blur, append, before/after compare, and one-click copy of the image *or* the feedback as a numbered list.
+
+**[Download the latest release](https://github.com/monkzoren/SnapNote/releases/latest)** for Windows, macOS and Linux.
+
+![The SnapNote editor: a screenshot with a blurred e-mail address, a highlighted box, an arrow and three numbered notes, next to the layers and annotations panels](docs/screenshots/editor.png)
+
+## Compare two screenshots
+
+Take a screenshot, change something, take another, then press **Compare** (<kbd>Ctrl+Shift+D</kbd>). SnapNote lines the two up by their content, even when you snipped a slightly different area, and you drag the divider to see what changed.
+
+![Compare mode: the Before screenshot on the left and the After screenshot on the right of a draggable divider](docs/screenshots/compare.png)
+
+Press <kbd>H</kbd> to tint every pixel that differs:
+
+![Compare mode with the changed pixels highlighted in pink](docs/screenshots/compare-changes.png)
 
 Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dependency-free TypeScript + Canvas 2D editor. The Windows build is a single ~10 MB `.exe` that uses the WebView2 runtime already on Windows 10/11. The same code builds for macOS and Linux.
 
@@ -12,6 +26,7 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | **Record** | Screen recording to WebM through the system screen-share picker. |
 | **Annotate video** | Recordings open in the same editor: arrows, shapes, text, markers, brush and blur all work on video. Each annotation shows for 3 s from where you paused (blur covers the whole clip); retime it in the timeline under the video by dragging its bar or its ends, or with *Start here / End here / Whole clip*. Blur follows the moving picture. **Export video** burns the annotations into a new MP4 (H.264) or WebM, with the audio kept and the crop applied. MP4 is offered where the system's WebView can encode it (WebView2 on Windows, macOS); otherwise WebM; Quick Copy copies the current frame; Copy Text adds each marker's timestamp. |
 | **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
+| **Compare** | Put two screenshots on top of each other and drag a divider between Before and After. SnapNote lines them up by their content automatically (different snip areas, changed content, even a different display scaling), can highlight the changed pixels, and copies the comparison as an image. Pick any two snaps from history, or two screenshots appended into one note. |
 | **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
 | **Tools** | Select, crop (non-destructive), arrow, line, rectangle, ellipse, brush, highlighter, text, numbered marker, blur/pixelate. |
 | **Numbered markers** | Click to drop ①, ②, ③… then type the note. Numbers stay sequential when you delete or reorder (drag in the Annotations list). |
@@ -37,6 +52,8 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo | Ctrl+J | Duplicate layer |
 | Ctrl+] / Ctrl+[ | Bring forward / send backward (Shift: to front/back) | Alt+drag | Duplicate while moving |
 | Space+drag | Pan | Ctrl+wheel | Zoom |
+| Ctrl+Shift+D | Compare two screenshots | A / H / S / R (in compare) | Auto-align / highlight changes / swap / reset |
+| Alt+drag, Alt+arrows (in compare) | Move the After image by hand | ← / → (in compare) | Move the divider |
 | Ctrl+0 / Ctrl+1 | Fit / 100 % | Ctrl+H | History |
 | Shift while drawing | Square / circle / 15° angles / straight brush line | Alt while drawing | From centre |
 | Space (tap) or K | Play / pause a video | , / . | Previous / next frame |
@@ -79,9 +96,10 @@ src/                    front end (TypeScript)
   editor/doc.ts         document model (shapes, layers, crop)
   editor/render.ts      drawing, blur cache, export
   editor/editor.ts      interaction: tools, selection/transform, undo
+  compare/align.ts      content-based alignment of two screenshots (phase correlation + refinement)
   editor/video.ts       video player behind the canvas, annotated-video export
   ui/timeline.ts        video timeline: playback, scrubbing, annotation timing
-  ui/                   panels, history strip + gallery, icons
+  ui/                   panels, history strip + gallery, compare view, icons
   overlay.ts            the full-screen selection overlay
   platform.ts           backend bridge (Tauri / browser fallback)
 src-tauri/src/          backend (Rust)

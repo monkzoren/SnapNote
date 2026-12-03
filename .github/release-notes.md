@@ -1,4 +1,9 @@
-SnapNote 0.1.7
+SnapNote 0.1.8
+
+## What's new in 0.1.8
+- **Compare two screenshots**: the new **Compare** button (Ctrl+Shift+D) puts a Before and an After on top of each other with a divider you drag between them. It compares the current snap with the one taken before it, or the last two screenshots of a snap you appended to; pick any other snap from the Before / After menus.
+- **Auto-align**: the two images are lined up by their content, so it works when the snip areas differ, when part of the content changed, and when the display scaling differed (100 / 125 / 150 / 175 / 200 %). Press **A** to run it again; **Alt+drag** or **Alt+arrow keys** adjust by hand.
+- **Changes** (H) tints every pixel that differs and shows how much changed. **Copy** puts the comparison on the clipboard.
 
 ## What's new in 0.1.7
 - **Annotate videos**: recordings open in the editor, so arrows, shapes, text, numbered markers, brush and blur all work on video. Blur follows the moving picture.
