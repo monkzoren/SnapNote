@@ -1,6 +1,14 @@
-SnapNote 0.1.5
+SnapNote 0.1.6
 
-## What's new in 0.1.5
+## What's new in 0.1.6
+- **Annotate videos**: recordings open in the editor, so arrows, shapes, text, numbered markers, brush and blur all work on video. Blur follows the moving picture.
+- **Timeline** under the video: play, scrub, and one bar per annotation. Drag a bar to choose when it shows, or use *Start here / End here / Whole clip*. New annotations show for 3 s from where you paused; blur covers the whole clip.
+- **Export video as MP4** (or WebM) with the annotations burned in, the crop applied and the sound kept. *Save original video* keeps the recording as it was.
+- Quick Copy copies the current video frame with its annotations; Copy Text adds each note's timestamp.
+- Video keys: tap **Space** or **K** to play/pause, **,** and **.** step a frame, **← / →** seek when nothing is selected, **Home / End**.
+- Fixed: older recordings opened at thumbnail size.
+
+## 0.1.5
 - **Auto-updates**: SnapNote checks GitHub for new releases at startup and every 6 hours. An "Update" button appears in the top bar – one click downloads, verifies and installs it, then restarts. Settings → Updates has "Check for updates" and an on/off switch.
 - **Drag to reorder layers** in the Layers panel (now works on Windows), and drag a number badge in Annotations to renumber notes
 - Fixed: **Tab (focus mode)** hid the canvas – it now keeps the canvas and tucks the panels away (move to an edge to show them)
