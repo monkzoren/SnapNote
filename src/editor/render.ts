@@ -1,6 +1,6 @@
 import {
   Doc, Shape, ImageShape, BlurShape, StrokeShape, TextShape, MarkerShape, LineShape,
-  Rect, imageBounds, markerNumber,
+  Rect, imageBounds, markerNumber, activeAt,
 } from './doc';
 
 export const FONT_STACK = `'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif`;
@@ -16,6 +16,9 @@ export class Assets {
   private pending = new Map<string, Promise<void>>();
   private baseSig = '';
   private base: { canvas: HTMLCanvasElement; bounds: Rect } | null = null;
+  /** Video notes: the player element, and a counter bumped on every new frame. */
+  video: HTMLVideoElement | null = null;
+  frame = 0;
   private blurCache = new Map<string, { key: string; canvas: HTMLCanvasElement; aabb: Rect }>();
   onLoad: () => void = () => {};
 
@@ -65,11 +68,21 @@ export class Assets {
     this.baseSig = '';
   }
 
-  /** Composite of image layers (cached until any image layer changes). */
-  baseComposite(doc: Doc) {
+  /** The video frame, if one is decoded and ready to draw. */
+  videoFrame(doc: Doc): HTMLVideoElement | null {
+    const v = this.video;
+    return doc.kind === 'video' && v && v.readyState >= 2 && v.videoWidth ? v : null;
+  }
+
+  /** Composite of image layers (cached until any image layer changes); the current frame for videos. */
+  baseComposite(doc: Doc): { canvas: CanvasImageSource; bounds: Rect; sig: string } | null {
+    if (doc.kind === 'video') {
+      const v = this.videoFrame(doc);
+      return v ? { canvas: v, bounds: { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight }, sig: `v${this.frame}` } : null;
+    }
     const imgs = doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[];
     const sig = imgs.map(s => `${s.id}:${s.src}:${s.x},${s.y},${s.w},${s.h},${s.rot},${s.opacity},${this.images.has(s.src)}`).join('|');
-    if (sig === this.baseSig && this.base) return this.base;
+    if (sig === this.baseSig && this.base) return { ...this.base, sig: String(sig.length) };
     const b = imageBounds({ ...doc, shapes: imgs });
     if (!b) return null;
     const c = this.base?.canvas ?? document.createElement('canvas');
@@ -82,14 +95,14 @@ export class Assets {
     this.base = { canvas: c, bounds: b };
     this.baseSig = sig;
     this.blurCache.clear();
-    return this.base;
+    return { ...this.base, sig: String(sig.length) };
   }
 
   blurred(doc: Doc, s: BlurShape) {
     const base = this.baseComposite(doc);
     if (!base) return null;
     const aabb = rotatedAABB(s);
-    const key = `${aabb.x},${aabb.y},${aabb.w},${aabb.h},${s.mode},${s.strength},${this.baseSig.length}`;
+    const key = `${aabb.x},${aabb.y},${aabb.w},${aabb.h},${s.mode},${s.strength},${base.sig}`;
     const hit = this.blurCache.get(s.id);
     if (hit && hit.key === key) return hit;
     const k = Math.max(2, s.strength);
@@ -433,13 +446,16 @@ export function drawShape(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape, ass
 export interface RenderOpts {
   annotations?: boolean;   // false → only image layers ("original")
   hide?: Set<string>;      // shapes not to draw (e.g. text being edited)
+  time?: number;           // video notes: playhead (seconds); only shapes active then are drawn
 }
 
 /** Draws the document in doc coordinates onto an already-transformed context. */
 export function drawDoc(ctx: CanvasRenderingContext2D, doc: Doc, assets: Assets, opts: RenderOpts = {}) {
   const ann = opts.annotations !== false;
+  const v = assets.videoFrame(doc);
+  if (v) ctx.drawImage(v, 0, 0, v.videoWidth, v.videoHeight);
   for (const s of doc.shapes) {
-    if (!s.visible) continue;
+    if (!s.visible || !activeAt(s, opts.time)) continue;
     if (!ann && s.type !== 'image') continue;
     if (opts.hide?.has(s.id)) continue;
     drawShape(ctx, doc, s, assets);
