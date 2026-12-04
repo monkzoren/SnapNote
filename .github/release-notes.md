@@ -1,4 +1,10 @@
-SnapNote 0.1.8
+SnapNote 0.1.9
+
+## What's new in 0.1.9
+- Fixed: **videos showed a length of 0:00**, so the timeline couldn't be scrubbed and annotations couldn't be timed. Existing recordings show the right length the next time you open them.
+- Fixed: **video export looked stuck at 0%**. The progress now counts up; export still takes about as long as the clip.
+- Recordings, exported WebM files and *Save original video* now carry their length, so other players can seek in them.
+- Export reports a problem instead of waiting forever if the encoder fails or playback stalls.
 
 ## What's new in 0.1.8
 - **Compare two screenshots**: the new **Compare** button (Ctrl+Shift+D) puts a Before and an After on top of each other with a divider you drag between them. It compares the current snap with the one taken before it, or the last two screenshots of a snap you appended to; pick any other snap from the Before / After menus.
