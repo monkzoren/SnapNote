@@ -1,5 +1,6 @@
 import { Editor } from './editor/editor';
 import { VideoClip, exportVideo, exportMime, type VideoFormat } from './editor/video';
+import { withWebmDuration } from './editor/webm';
 import { Timeline } from './ui/timeline';
 import { Assets, renderToCanvas } from './editor/render';
 import {
@@ -313,7 +314,10 @@ export async function startApp(p: Platform) {
         d.kind = 'video';
         d.video = 'video.webm';
         d.title = d.title.replace('Snap', 'Recording');
-        await p.writeNoteFile(id, 'video.webm', new Uint8Array(await blob.arrayBuffer()));
+        // Recordings come out without a length: write it in, and keep it on the note.
+        const fixed = withWebmDuration(new Uint8Array(await blob.arrayBuffer()));
+        if (fixed.duration) d.duration = Math.round(fixed.duration * 100) / 100;
+        await p.writeNoteFile(id, 'video.webm', fixed.bytes);
         const poster = await posterFrame(blob);
         if (poster) {
           d.vw = poster.vw; d.vh = poster.vh;
@@ -348,7 +352,7 @@ export async function startApp(p: Platform) {
     if (d.kind !== 'video' || !d.video) { clip.unload(); return; }
     timeline.render();
     try {
-      const v = await clip.load(await p.fileUrl(d.id, d.video));
+      const v = await clip.load(await p.fileUrl(d.id, d.video), d.duration);
       if (!v || d !== doc) return;
       const sized = d.vw !== v.w || d.vh !== v.h;
       const dur = Math.round(v.duration * 100) / 100;
@@ -390,7 +394,10 @@ export async function startApp(p: Platform) {
     exportJob = job;
     try {
       const blob = await job.promise;
-      return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+      if (!blob) return null;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      // The encoder writes WebM as a stream, without its length.
+      return format === 'webm' ? withWebmDuration(bytes).bytes : bytes;
     } catch (e) {
       console.error(e);
       toast(`Export failed: ${String(e).replace(/^Error: /, '')}`, 'err');
@@ -415,7 +422,8 @@ export async function startApp(p: Platform) {
       // Recordings are WebM: an MP4 always needs a re-encode.
       if (!raw || format === 'mp4') return exportAnnotated(format, original);
       const r = await fetch(await p.fileUrl(doc.id, doc.video!));
-      return new Uint8Array(await r.arrayBuffer());
+      // Older recordings lack their length; other players need it to seek.
+      return withWebmDuration(new Uint8Array(await r.arrayBuffer())).bytes;
     });
     if (ok) toast(`${raw ? 'Video' : 'Annotated video'} saved as ${format.toUpperCase()}`);
   }

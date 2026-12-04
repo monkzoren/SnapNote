@@ -3,6 +3,7 @@
 
 import { Doc } from './doc';
 import { Assets, drawDoc } from './render';
+import { webmDuration } from './webm';
 
 type FrameCb = (cb: () => void) => void;
 
@@ -36,12 +37,21 @@ async function loadInto(v: HTMLVideoElement, url: string): Promise<void> {
 }
 
 /**
- * MediaRecorder WebM files carry no duration, so the element reports Infinity
- * and can't seek well. Seeking far past the end makes the browser scan the
- * file and learn the real length.
+ * MediaRecorder WebM files carry no duration, so the element reports Infinity.
+ * `known` is the length from a previous load; failing that the block
+ * timestamps in the file give it. Only as a last resort is the browser asked:
+ * seeking far past the end makes it read the entire file to learn the length,
+ * which takes longer than we can wait on anything but a short clip.
  */
-async function resolveDuration(v: HTMLVideoElement): Promise<number> {
+async function resolveDuration(v: HTMLVideoElement, known = 0): Promise<number> {
   if (isFinite(v.duration) && v.duration > 0) return v.duration;
+  if (known > 0) return known;
+  try {
+    const d = webmDuration(new Uint8Array(await (await fetch(v.currentSrc)).arrayBuffer()));
+    if (d) return d;
+  } catch (e) {
+    console.warn('could not read the video length from the file', e);
+  }
   await new Promise<void>(res => {
     const done = () => {
       if (!isFinite(v.duration)) return;
@@ -99,14 +109,17 @@ export class VideoClip {
   get time() { return this.el.currentTime || 0; }
   get muted() { return this.el.muted; }
 
-  /** Load a video; resolves with its frame size and length (null if a newer load started). */
-  async load(url: string): Promise<{ w: number; h: number; duration: number } | null> {
+  /**
+   * Load a video; resolves with its frame size and length (null if a newer load started).
+   * `known` is the length found by an earlier load, used when the file doesn't state it.
+   */
+  async load(url: string, known = 0): Promise<{ w: number; h: number; duration: number } | null> {
     const id = ++this.loadId;
     this.ready = false;
     this.el.pause();
     await loadInto(this.el, url);
     if (id !== this.loadId) return null;
-    const duration = await resolveDuration(this.el);
+    const duration = await resolveDuration(this.el, known);
     if (id !== this.loadId) return null;
     this.duration = duration;
     this.assets.video = this.el;
@@ -200,7 +213,7 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     v.playsInline = true;
     v.preload = 'auto';
     await loadInto(v, await resolve(doc.video!));
-    const duration = doc.duration || await resolveDuration(v);
+    const duration = await resolveDuration(v, doc.duration);
     await assets.whenLoaded(doc);
     await seekTo(v, 0);
     assets.video = v;
@@ -238,7 +251,8 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
       const dest = audio.createMediaStreamDestination();
       src.connect(dest);
       dest.stream.getAudioTracks().forEach(t => out.addTrack(t));
-      await audio.resume();
+      // Without a recent click the context may stay suspended and never answer.
+      await Promise.race([audio.resume(), new Promise(res => setTimeout(res, 1500))]);
     } catch (e) {
       console.warn('export without audio', e);
     }
@@ -246,7 +260,12 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     const rec = new MediaRecorder(out, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
     const chunks: Blob[] = [];
     rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    let failure: Error | null = null;
     const stopped = new Promise<void>(res => { rec.onstop = () => res(); });
+    rec.onerror = e => {
+      failure = new Error(`the encoder failed (${(e as any).error?.message || (e as any).error?.name || 'unknown error'})`);
+      stop();
+    };
 
     const nextFrame = onEveryFrame(v);
     const pump = () => {
@@ -258,6 +277,14 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     };
     const finish = () => { if (rec.state === 'recording') rec.stop(); };
     stop = () => { v.pause(); finish(); };
+    // Playback that stops advancing would otherwise leave the export waiting forever.
+    let seen = -1, since = performance.now();
+    const watchdog = setInterval(() => {
+      if (v.currentTime !== seen) { seen = v.currentTime; since = performance.now(); return; }
+      if (performance.now() - since < 15000) return;
+      failure = new Error('the video stopped playing');
+      stop();
+    }, 1000);
     v.addEventListener('ended', () => { draw(); track.requestFrame?.(); setTimeout(finish, 150); });
 
     rec.start(1000);
@@ -266,6 +293,7 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     nextFrame(pump);
     await stopped;
 
+    clearInterval(watchdog);
     v.pause();
     v.removeAttribute('src');
     v.load();
@@ -273,6 +301,7 @@ export function exportVideo(doc: Doc, resolve: (src: string) => string | Promise
     stream.getTracks().forEach(t => t.stop());
     void audio?.close();
     if (cancelled) return null;
+    if (failure) throw failure;
     onProgress(1);
     return new Blob(chunks, { type: rec.mimeType || mime });
   })();
