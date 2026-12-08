@@ -11,6 +11,7 @@ import { canvasBytes, type Platform, type Entry, type CaptureMode, type LibraryI
 import { icon } from './ui/icons';
 import { $, $$, h, esc, toast, popup } from './ui/dom';
 import { Strip, Gallery, matches } from './ui/history';
+import { defaultCaptureTitle, normalizeTags } from './ui/organize';
 import { CompareView, type CompareSource } from './ui/compare';
 import {
   renderLayers, bindLayers, renderAnnotations, bindAnnotations, renderContextBar, bindContextBar,
@@ -82,6 +83,12 @@ export async function startApp(p: Platform) {
     remove: id => void removeNote(id),
     reveal: id => void p.revealNote(id),
     close: () => showGallery(false),
+    togglePin: id => void patchNoteMeta(id, d => { d.pinned = !d.pinned; }),
+    setTags: (id, tags) => void patchNoteMeta(id, d => {
+      const clean = normalizeTags(tags);
+      d.tags = clean.length ? clean : undefined;
+    }),
+    compare: (beforeId, afterId) => void startComparePair(beforeId, afterId),
   }, p);
 
   // ------------------------------------------------------------------ state → UI
@@ -165,11 +172,36 @@ export async function startApp(p: Platform) {
 
   function metaOf(d: Doc): Entry {
     const anns = annotationsInOrder(d);
-    return {
+    const entry: Entry = {
       id: d.id, title: d.title, created: d.created, updated: Date.now(),
       width: Math.round(d.crop.w), height: Math.round(d.crop.h), kind: d.kind,
       markers: anns.length, text: anns.map(s => s.text).join('\n').slice(0, 4000),
     };
+    if (d.app) entry.app = d.app;
+    if (d.windowTitle) entry.windowTitle = d.windowTitle;
+    if (d.device) entry.device = d.device;
+    if (d.pinned) entry.pinned = true;
+    const tags = normalizeTags(d.tags);
+    if (tags.length) entry.tags = tags;
+    return entry;
+  }
+
+  /** Update lightweight metadata (pin, tags) on any note without switching the active editor doc. */
+  async function patchNoteMeta(id: string, mutate: (d: Doc) => void) {
+    try {
+      const targetDoc = id === doc.id ? doc : await p.loadNote(id);
+      if (!targetDoc) return;
+      if (targetDoc !== doc) delete (targetDoc as any).meta;
+      mutate(targetDoc);
+      const meta = metaOf(targetDoc);
+      await p.saveNote(targetDoc, meta);
+      const idx = entries.findIndex(e => e.id === id);
+      if (idx >= 0) entries[idx] = meta;
+      refreshLists();
+    } catch (e) {
+      console.error(e);
+      toast(`Could not update snap: ${String(e).replace(/^Error: /, '')}`, 'err');
+    }
   }
 
   async function flush() {
@@ -253,8 +285,16 @@ export async function startApp(p: Platform) {
       await flush();
       assets.clear();
       doc = newDoc(d.noteId);
+      if (d.app) doc.app = d.app;
+      if (d.windowTitle) doc.windowTitle = d.windowTitle;
+      doc.device = d.device || info.deviceName;
+      if (d.app || d.windowTitle) doc.title = defaultCaptureTitle(d.app, d.windowTitle);
       editor.setDoc(doc);
       showVideo();
+    } else {
+      if (!doc.app && d.app) doc.app = d.app;
+      if (!doc.windowTitle && d.windowTitle) doc.windowTitle = d.windowTitle;
+      if (!doc.device) doc.device = d.device || info.deviceName;
     }
     assets.set(src, bmp);
     editor.addImage(src, raw.width, raw.height);
@@ -276,6 +316,7 @@ export async function startApp(p: Platform) {
       await flush();
       assets.clear();
       doc = newDoc();
+      doc.device = info.deviceName;
       editor.setDoc(doc);
       showVideo();
     }
@@ -314,6 +355,7 @@ export async function startApp(p: Platform) {
         const d = newDoc(id);
         d.kind = 'video';
         d.video = 'video.webm';
+        d.device = info.deviceName;
         d.title = d.title.replace('Snap', 'Recording');
         // Recordings come out without a length: write it in, and keep it on the note.
         const fixed = withWebmDuration(new Uint8Array(await blob.arrayBuffer()));
@@ -510,6 +552,15 @@ export async function startApp(p: Platform) {
     document.body.classList.add('show-compare');
     $('#btn-compare').classList.add('on');
     await compare.open(before, after);
+  }
+  async function startComparePair(beforeId: string, afterId: string) {
+    editor.finishTextEdit();
+    await flush();
+    showGallery(false);
+    clip.pause();
+    document.body.classList.add('show-compare');
+    $('#btn-compare').classList.add('on');
+    await compare.open(`note:${beforeId}`, `note:${afterId}`);
   }
 
   // ------------------------------------------------------------------ ReferenceSnap (PureRef-style mode)
@@ -903,6 +954,7 @@ export async function startApp(p: Platform) {
         <h3>Library & cloud sync</h3>
         <p class="muted">SnapNote stores every snap as files in one folder. Put that folder inside Google Drive, Dropbox or OneDrive and your history syncs across devices – no extra sign-in.</p>
         <div class="path">${icon('folder', 16)}<code>${esc(info.dir)}</code></div>
+        <div class="field"><span>Device name</span><input class="text-in" id="devicename" value="${esc(s.deviceName ?? '')}" placeholder="${esc(info.detectedDeviceName)}"><small class="muted">Recorded on new captures so you can filter by machine across synced libraries.</small></div>
         ${p.native ? `<div class="cloud-list">${cloudBtns || '<p class="muted small">No Google Drive, Dropbox or OneDrive folder found on this computer. Install the desktop app of your cloud drive, or pick any folder.</p>'}</div>
         <div class="row"><button class="pill-btn" data-act="pick">${icon('folder', 16)} Choose folder…</button>
           <button class="pill-btn" data-act="default">Use default</button>
@@ -959,17 +1011,26 @@ export async function startApp(p: Platform) {
     };
     m.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
     const save = async () => {
+      const devRaw = ($('#devicename') as HTMLInputElement | null)?.value.trim() || '';
       const next = {
         ...s,
-        hotkey: ($('#hotkey') as HTMLInputElement).value,
-        autoCopy: ($('#autocopy') as HTMLInputElement).checked,
-        closeToTray: ($('#tray') as HTMLInputElement).checked,
+        deviceName: devRaw || null,
+        hotkey: ($('#hotkey') as HTMLInputElement | null)?.value ?? s.hotkey,
+        autoCopy: ($('#autocopy') as HTMLInputElement | null)?.checked ?? s.autoCopy,
+        closeToTray: ($('#tray') as HTMLInputElement | null)?.checked ?? s.closeToTray,
         winShiftS: ($('#winshifts') as HTMLInputElement | null)?.checked ?? s.winShiftS,
-        startWithOs: ($('#startos') as HTMLInputElement).checked,
-        openEditor: ($('#openeditor') as HTMLInputElement).checked,
+        startWithOs: ($('#startos') as HTMLInputElement | null)?.checked ?? s.startWithOs,
+        openEditor: ($('#openeditor') as HTMLInputElement | null)?.checked ?? s.openEditor,
       };
-      try { await p.setSettings(next); info.settings = { ...next, libraryDir: info.settings.libraryDir }; toast('Settings saved'); } catch (err) { toast(String(err), 'err'); }
+      try {
+        await p.setSettings(next);
+        info.settings = { ...next, libraryDir: info.settings.libraryDir };
+        info.deviceName = devRaw || info.detectedDeviceName;
+        toast('Settings saved');
+      } catch (err) { toast(String(err), 'err'); }
     };
+    $('#devicename').addEventListener('change', () => void save());
+    $('#devicename').addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') ($('#devicename') as HTMLInputElement).blur(); });
     if (p.native) {
       const hk = $('#hotkey') as HTMLInputElement;
       hk.addEventListener('keydown', e => {
