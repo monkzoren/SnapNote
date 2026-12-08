@@ -14,7 +14,7 @@ use tauri::{
 };
 
 use crate::library;
-use crate::settings::SettingsState;
+use crate::settings::{self, SettingsState};
 
 pub struct Frame {
     pub x: i32,
@@ -30,6 +30,7 @@ pub struct WinRect {
     pub w: u32,
     pub h: u32,
     pub title: String,
+    pub app: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,6 +64,12 @@ struct CaptureDone {
     width: u32,
     height: u32,
     append: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -130,17 +137,59 @@ fn list_windows() -> Vec<WinRect> {
             if w.is_minimized().unwrap_or(true) {
                 return None;
             }
-            let title = w.title().unwrap_or_default();
-            if title.is_empty() || title == "SnapNote" || title == "SnapNote Overlay" {
+            let title = w.title().unwrap_or_default().trim().to_string();
+            let app = w.app_name().unwrap_or_default().trim().to_string();
+            if (title.is_empty() && app.is_empty())
+                || title == "SnapNote"
+                || title == "SnapNote Overlay"
+                || app == "SnapNote"
+            {
                 return None;
             }
             let (ww, wh) = (w.width().ok()?, w.height().ok()?);
             if ww < 40 || wh < 40 {
                 return None;
             }
-            Some(WinRect { x: w.x().ok()?, y: w.y().ok()?, w: ww, h: wh, title })
+            Some(WinRect { x: w.x().ok()?, y: w.y().ok()?, w: ww, h: wh, title, app })
         })
         .collect()
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() { None } else { Some(t.to_string()) }
+}
+
+/// Find the topmost window that best corresponds to a virtual-desktop rectangle.
+fn match_window(windows: &[WinRect], vx: f64, vy: f64, vw: f64, vh: f64) -> (Option<String>, Option<String>) {
+    let area = (vw * vh).max(1.0);
+    let cx = vx + vw * 0.5;
+    let cy = vy + vh * 0.5;
+    let overlap = |w: &WinRect| -> f64 {
+        let ix0 = vx.max(w.x as f64);
+        let iy0 = vy.max(w.y as f64);
+        let ix1 = (vx + vw).min(w.x as f64 + w.w as f64);
+        let iy1 = (vy + vh).min(w.y as f64 + w.h as f64);
+        (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0)
+    };
+    // Prefer the topmost window containing the selection center with meaningful overlap.
+    for w in windows {
+        let (wx, wy, ww, wh) = (w.x as f64, w.y as f64, w.w as f64, w.h as f64);
+        if cx >= wx && cy >= wy && cx < wx + ww && cy < wy + wh && overlap(w) >= area * 0.15 {
+            return (non_empty(&w.app), non_empty(&w.title));
+        }
+    }
+    // Fallback: largest overlapping window (>= 20% of selection area).
+    if let Some((w, ov)) = windows
+        .iter()
+        .map(|w| (w, overlap(w)))
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    {
+        if ov >= area * 0.20 {
+            return (non_empty(&w.app), non_empty(&w.title));
+        }
+    }
+    (None, None)
 }
 
 fn overlay_label(i: usize) -> String {
@@ -205,11 +254,7 @@ pub async fn start_capture(
             });
         }
     };
-    let windows = if mode == "window" {
-        tauri::async_runtime::spawn_blocking(list_windows).await.unwrap_or_default()
-    } else {
-        vec![]
-    };
+    let windows = tauri::async_runtime::spawn_blocking(list_windows).await.unwrap_or_default();
 
     if mode == "full" {
         // Monitor under the cursor, no overlay.
@@ -224,13 +269,15 @@ pub async fn start_capture(
                 })
             })
             .unwrap_or(0);
-        let img = frames.into_iter().nth(idx).unwrap().img;
+        let f = frames.into_iter().nth(idx).unwrap();
+        let (app_name, win_title) =
+            match_window(&windows, f.x as f64, f.y as f64, f.img.width() as f64, f.img.height() as f64);
         {
             let mut s = state.0.lock().unwrap();
             s.target = Some(target);
             s.main_was_visible = was_visible;
         }
-        return deliver(&app, &state, img);
+        return deliver(&app, &state, f.img, app_name, win_title);
     }
 
     let geoms: Vec<(i32, i32, u32, u32)> =
@@ -333,7 +380,7 @@ pub fn overlay_info(state: State<'_, CaptureState>, index: usize) -> Result<Over
         .filter(|w| {
             w.x < fx + fw && w.y < fy + fh && w.x + w.w as i32 > fx && w.y + w.h as i32 > fy
         })
-        .map(|w| WinRect { x: w.x - fx, y: w.y - fy, w: w.w, h: w.h, title: w.title.clone() })
+        .map(|w| WinRect { x: w.x - fx, y: w.y - fy, w: w.w, h: w.h, title: w.title.clone(), app: w.app.clone() })
         .collect();
     Ok(OverlayInfo {
         width: f.img.width(),
@@ -396,10 +443,10 @@ pub fn finish_capture(
     path: Option<Vec<[f64; 2]>>,
 ) -> Result<(), String> {
     hide_overlays(&app);
-    let img = {
+    let (img, app_name, win_title) = {
         let mut s = state.0.lock().unwrap();
         let frames = std::mem::take(&mut s.frames);
-        s.windows.clear();
+        let windows = std::mem::take(&mut s.windows);
         let f = frames.into_iter().nth(index).ok_or("no frame")?;
         let (fw, fh) = (f.img.width() as f64, f.img.height() as f64);
         let x0 = region.x.clamp(0.0, fw).floor();
@@ -407,14 +454,16 @@ pub fn finish_capture(
         let x1 = (region.x + region.w).clamp(0.0, fw).ceil();
         let y1 = (region.y + region.h).clamp(0.0, fh).ceil();
         let (w, h) = ((x1 - x0).max(1.0) as u32, (y1 - y0).max(1.0) as u32);
+        let (app_name, win_title) =
+            match_window(&windows, f.x as f64 + x0, f.y as f64 + y0, w as f64, h as f64);
         let mut out = image::imageops::crop_imm(&f.img, x0 as u32, y0 as u32, w, h).to_image();
         if let Some(poly) = path.filter(|p| p.len() > 2) {
             let pts: Vec<(f64, f64)> = poly.iter().map(|p| (p[0] - x0, p[1] - y0)).collect();
             mask_polygon(&mut out, &pts);
         }
-        out
+        (out, app_name, win_title)
     };
-    deliver(&app, &state, img)
+    deliver(&app, &state, img, app_name, win_title)
 }
 
 /// Even-odd scanline fill: pixels outside the polygon become transparent.
@@ -456,7 +505,13 @@ fn mask_polygon(img: &mut RgbaImage, pts: &[(f64, f64)]) {
     }
 }
 
-fn deliver(app: &AppHandle, state: &State<'_, CaptureState>, img: RgbaImage) -> Result<(), String> {
+fn deliver(
+    app: &AppHandle,
+    state: &State<'_, CaptureState>,
+    img: RgbaImage,
+    app_name: Option<String>,
+    window_title: Option<String>,
+) -> Result<(), String> {
     let (target, was_visible) = {
         let s = state.0.lock().unwrap();
         (s.target.clone(), s.main_was_visible)
@@ -469,7 +524,11 @@ fn deliver(app: &AppHandle, state: &State<'_, CaptureState>, img: RgbaImage) -> 
     let lib_dir = library::library_dir(app);
     let note_dir = lib_dir.join("notes").join(&target.note_id);
     let path = note_dir.join(format!("{image_id}.png"));
-    let auto_copy = app.state::<SettingsState>().0.lock().unwrap().auto_copy;
+    let (auto_copy, open_editor, device) = {
+        let st = app.state::<SettingsState>();
+        let s = st.0.lock().unwrap();
+        (s.auto_copy, s.open_editor, settings::effective_device_name(&s))
+    };
     let for_disk = img.clone();
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&note_dir);
@@ -489,14 +548,22 @@ fn deliver(app: &AppHandle, state: &State<'_, CaptureState>, img: RgbaImage) -> 
         s.result = Some(img);
         s.busy = false;
     }
-    let open_editor = app.state::<SettingsState>().0.lock().unwrap().open_editor;
     if open_editor || was_visible {
         show_main(app);
     }
     let _ = app.emit_to(
         "main",
         "capture-done",
-        CaptureDone { note_id: target.note_id, image_id, width: w, height: h, append: target.append },
+        CaptureDone {
+            note_id: target.note_id,
+            image_id,
+            width: w,
+            height: h,
+            append: target.append,
+            app: app_name,
+            window_title,
+            device: Some(device),
+        },
     );
     Ok(())
 }
