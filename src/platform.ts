@@ -74,6 +74,12 @@ export interface Platform {
   launchedHidden(): Promise<boolean>;
   win: {
     minimize(): void; toggleMaximize(): void; close(): void; show(): void; startDrag(): void;
+    setRefMode(enabled: boolean, alwaysOnTop: boolean): Promise<void>;
+    setAlwaysOnTop(on: boolean): Promise<void>;
+    setOpacity(opacity: number): Promise<void>;
+    setGhostMode(on: boolean): Promise<void>;
+    moveBy(dx: number, dy: number): Promise<void>;
+    onGhostChange(cb: (on: boolean) => void): void;
   };
 }
 
@@ -145,6 +151,12 @@ async function tauriPlatform(): Promise<Platform> {
       close: () => void invoke('close_main'),
       show: () => { void w.show(); void w.setFocus(); },
       startDrag: () => void w.startDragging(),
+      setRefMode: (enabled, alwaysOnTop) => invoke('set_ref_mode', { enabled, alwaysOnTop }),
+      setAlwaysOnTop: on => invoke('set_always_on_top', { on }),
+      setOpacity: opacity => invoke('set_window_opacity', { opacity }),
+      setGhostMode: on => invoke('set_ghost_mode', { on }),
+      moveBy: (dx, dy) => invoke('move_window_by', { dx, dy }),
+      onGhostChange: cb => void ev.listen<boolean>('ghost-mode-changed', e => cb(e.payload)),
     },
   };
 }
@@ -254,7 +266,11 @@ async function browserPlatform(): Promise<Platform> {
     async setSettings(s) { Object.assign(settings, s); },
     async launchedHidden() { return false; },
     async openRepoPage(url) { window.open(url, '_blank'); },
-    win: { minimize() {}, toggleMaximize() {}, close() {}, show() {}, startDrag() {} },
+    win: {
+      minimize() {}, toggleMaximize() {}, close() {}, show() {}, startDrag() {},
+      async setRefMode() {}, async setAlwaysOnTop() {}, async setOpacity() {},
+      async setGhostMode() {}, async moveBy() {}, onGhostChange() {},
+    },
     // extra, browser-only helper used by startCapture and tests
     async injectCapture(c: HTMLCanvasElement, target: { noteId: string; append: boolean }) {
       const imageId = `img-${Date.now()}`;

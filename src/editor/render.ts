@@ -81,7 +81,7 @@ export class Assets {
       return v ? { canvas: v, bounds: { x: 0, y: 0, w: v.videoWidth, h: v.videoHeight }, sig: `v${this.frame}` } : null;
     }
     const imgs = doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[];
-    const sig = imgs.map(s => `${s.id}:${s.src}:${s.x},${s.y},${s.w},${s.h},${s.rot},${s.opacity},${this.images.has(s.src)}`).join('|');
+    const sig = imgs.map(s => `${s.id}:${s.src}:${s.x},${s.y},${s.w},${s.h},${s.rot},${s.opacity},${s.flipX ? 1 : 0},${s.flipY ? 1 : 0},${this.images.has(s.src)}`).join('|');
     if (sig === this.baseSig && this.base) return { ...this.base, sig: String(sig.length) };
     const b = imageBounds({ ...doc, shapes: imgs });
     if (!b) return null;
@@ -159,6 +159,12 @@ function drawImageShape(ctx: CanvasRenderingContext2D, s: ImageShape, assets: As
   if (!img) return;
   withFrame(ctx, s, () => {
     ctx.globalAlpha *= s.opacity;
+    if (s.flipX || s.flipY) {
+      const cx = s.x + s.w / 2, cy = s.y + s.h / 2;
+      ctx.translate(cx, cy);
+      ctx.scale(s.flipX ? -1 : 1, s.flipY ? -1 : 1);
+      ctx.translate(-cx, -cy);
+    }
     if (shadow) {
       // Overlaid screenshots get a soft drop shadow so they read as a layer.
       ctx.shadowColor = 'rgba(0,0,0,0.35)';
@@ -604,9 +610,9 @@ function drawRect(ctx: CanvasRenderingContext2D, s: Shape & { type: 'rect' | 'el
   });
 }
 
-export function drawShape(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape, assets: Assets) {
+export function drawShape(ctx: CanvasRenderingContext2D, doc: Doc, s: Shape, assets: Assets, refMode = false) {
   switch (s.type) {
-    case 'image': return drawImageShape(ctx, s, assets, overlapsImageBelow(doc, s));
+    case 'image': return drawImageShape(ctx, s, assets, refMode || overlapsImageBelow(doc, s));
     case 'rect': case 'ellipse': return drawRect(ctx, s);
     case 'line': case 'arrow': return drawLine(ctx, s);
     case 'brush': case 'highlight': return drawStroke(ctx, s);
@@ -620,6 +626,7 @@ export interface RenderOpts {
   annotations?: boolean;   // false → only image layers ("original")
   hide?: Set<string>;      // shapes not to draw (e.g. text being edited)
   time?: number;           // video notes: playhead (seconds); only shapes active then are drawn
+  refMode?: boolean;       // ReferenceSnap mode: give each image a soft elevation shadow
 }
 
 /** Draws the document in doc coordinates onto an already-transformed context. */
@@ -631,7 +638,7 @@ export function drawDoc(ctx: CanvasRenderingContext2D, doc: Doc, assets: Assets,
     if (!s.visible || !activeAt(s, opts.time)) continue;
     if (!ann && s.type !== 'image') continue;
     if (opts.hide?.has(s.id)) continue;
-    drawShape(ctx, doc, s, assets);
+    drawShape(ctx, doc, s, assets, !!opts.refMode);
   }
 }
 

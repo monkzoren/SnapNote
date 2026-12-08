@@ -42,6 +42,7 @@ type Handle =
 
 type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
+  | { kind: 'windrag'; lx: number; ly: number }
   | { kind: 'move'; start: Pt; orig: Map<string, Shape>; moved: boolean }
   | { kind: 'handle'; handle: Handle; start: Pt; orig: Shape }
   | { kind: 'marquee'; start: Pt; cur: Pt; additive: Set<string> }
@@ -119,6 +120,10 @@ export class Editor {
   time: number | undefined = undefined;
   /** Set when Space was used to pan (so releasing it doesn't toggle playback). */
   spaceUsed = false;
+  /** ReferenceSnap (PureRef-style) infinite board mode. */
+  refMode = false;
+  /** Desaturated view in ReferenceSnap mode. */
+  grayscale = false;
 
   /** Fired after a committed change (undoable step). */
   onChange: () => void = () => {};
@@ -131,6 +136,8 @@ export class Editor {
   onEditMarker: (m: MarkerShape, screen: Pt) => void = () => {};
   /** Fired on live keystrokes while editing a text shape on the canvas. */
   onTextInput: () => void = () => {};
+  /** Right-drag window move delta (logical px) in ReferenceSnap mode. */
+  onWindowDrag: (dx: number, dy: number) => void = () => {};
 
   constructor(private host: HTMLElement, doc: Doc, assets: Assets) {
     this.canvas = document.createElement('canvas');
@@ -268,16 +275,17 @@ export class Editor {
   selected(): Shape[] { return this.doc.shapes.filter(s => this.selection.has(s.id)); }
   isEmpty() { return !this.doc.shapes.some(s => s.type === 'image') && this.doc.kind === 'image'; }
 
-  /** Adds a screenshot layer. First image defines the canvas; later ones are appended below. */
-  addImage(src: string, w: number, h: number, where: 'below' | 'right' = 'below') {
+  /** Adds a screenshot layer. First image defines the canvas; later ones are appended below (or right in ReferenceSnap). */
+  addImage(src: string, w: number, h: number, where: 'below' | 'right' = this.refMode ? 'right' : 'below') {
     const b = imageBounds(this.doc);
     let x = 0, y = 0;
+    const gap = this.refMode ? 24 : 0;
     if (b) {
-      if (where === 'below') { x = b.x; y = b.y + b.h; } else { x = b.x + b.w; y = b.y; }
+      if (where === 'below') { x = b.x; y = b.y + b.h + gap; } else { x = b.x + b.w + gap; y = b.y; }
     }
     const img: ImageShape = {
       id: uid('i'), type: 'image', name: b ? 'Appended screenshot' : 'Original screenshot',
-      // The base screenshot is locked; appended ones can be moved and overlaid.
+      // The base screenshot is locked in normal mode; appended ones can be moved and overlaid.
       visible: true, locked: !b, opacity: 1, x, y, w, h, rot: 0, src, nw: w, nh: h,
     };
     const lastImg = this.doc.shapes.map(s => s.type).lastIndexOf('image');
@@ -286,8 +294,114 @@ export class Editor {
     this.doc.crop = b && this.doc.crop.w > 0 ? union(this.doc.crop, r) : r;
     if (!b) this.history.reset(this.snapshot()); // the first screenshot is the base: not undoable
     this.commit();
+    if (this.refMode) this.select([img.id]);
     this.fitted = false;
     this.fit();
+  }
+
+  // ------------------------------------------------------------ ReferenceSnap
+  /** In ReferenceSnap mode, image layers are always freely movable/scalable/rotatable. */
+  private isLocked(s: Shape): boolean {
+    return s.locked && !(this.refMode && s.type === 'image');
+  }
+
+  setRefMode(on: boolean) {
+    if (this.refMode === on) return;
+    this.finishTextEdit();
+    this.refMode = on;
+    this.drag = null;
+    this.hover = null;
+    if (on && this.tool !== 'select') this.setTool('select');
+    if (!on) {
+      // Clear selection of any base-locked image when returning to normal mode.
+      for (const id of [...this.selection]) {
+        const s = this.find(id);
+        if (s && s.locked) this.selection.delete(id);
+      }
+      this.onSelection();
+    }
+    this.fitted = false;
+    this.fit();
+    this.updateCursor();
+    this.requestRender();
+  }
+
+  setGrayscale(on: boolean) {
+    if (this.grayscale === on) return;
+    this.grayscale = on;
+    this.requestRender();
+  }
+
+  /** Flip selected images (or all visible images if none selected in ReferenceSnap). */
+  flipSelected(axis: 'x' | 'y'): boolean {
+    let imgs = this.selected().filter(s => s.type === 'image' && !this.isLocked(s)) as ImageShape[];
+    if (!imgs.length && this.refMode) {
+      imgs = this.doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[];
+    }
+    if (!imgs.length) return false;
+    for (const img of imgs) {
+      if (axis === 'x') img.flipX = !img.flipX;
+      else img.flipY = !img.flipY;
+    }
+    this.commit();
+    return true;
+  }
+
+  /** Reset rotation & flip on selected images (or all visible images in ReferenceSnap). */
+  resetSelectedTransform(): boolean {
+    let imgs = this.selected().filter(s => s.type === 'image' && !this.isLocked(s)) as ImageShape[];
+    if (!imgs.length && this.refMode) {
+      imgs = this.doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[];
+    }
+    if (!imgs.length) return false;
+    for (const img of imgs) {
+      const c = center(img);
+      img.rot = 0;
+      img.flipX = false;
+      img.flipY = false;
+      if (img.nw && img.nh) {
+        img.w = img.nw;
+        img.h = img.nh;
+        img.x = c.x - img.w / 2;
+        img.y = c.y - img.h / 2;
+      }
+    }
+    this.commit();
+    return true;
+  }
+
+  /** PureRef-style shelf packing: arranges selected images (if ≥2) or all visible images into a neat grid. */
+  packImages(gap = 24): boolean {
+    const selImgs = this.selected().filter(s => s.type === 'image' && s.visible) as ImageShape[];
+    const imgs = selImgs.length >= 2
+      ? selImgs
+      : (this.doc.shapes.filter(s => s.type === 'image' && s.visible) as ImageShape[]);
+    if (imgs.length < 2) return false;
+
+    // Preserve anchor origin (top-left of current group) and sort by height descending for tight rows.
+    const originX = Math.min(...imgs.map(i => i.x));
+    const originY = Math.min(...imgs.map(i => i.y));
+    const sorted = [...imgs].sort((a, b) => b.h - a.h);
+    const totalArea = sorted.reduce((acc, i) => acc + (i.w + gap) * (i.h + gap), 0);
+    const maxW = Math.max(...sorted.map(i => i.w));
+    const targetRowW = Math.max(maxW, Math.sqrt(totalArea * 1.45));
+
+    let cx = originX, cy = originY, rowH = 0;
+    for (const img of sorted) {
+      if (cx > originX && cx - originX + img.w > targetRowW) {
+        cx = originX;
+        cy += rowH + gap;
+        rowH = 0;
+      }
+      img.rot = 0;
+      img.x = Math.round(cx);
+      img.y = Math.round(cy);
+      cx += img.w + gap;
+      rowH = Math.max(rowH, img.h);
+    }
+    this.commit();
+    this.fit();
+    return true;
   }
 
   // ------------------------------------------------------------ view
@@ -311,12 +425,31 @@ export class Editor {
     }
   }
 
+  fitRect(r: Rect, pad = this.refMode ? 18 : 56, allowUpscale = this.refMode) {
+    if (!r.w || !r.h || !this.w || !this.h) { this.render(); return; }
+    const availW = Math.max(20, this.w - pad * 2);
+    const availH = Math.max(20, this.h - pad * 2);
+    const rawZ = Math.min(availW / r.w, availH / r.h);
+    const z = Math.max(0.02, allowUpscale ? Math.min(rawZ, 8) : Math.min(rawZ, 1));
+    this.view = {
+      zoom: z,
+      x: this.w / 2 - (r.x + r.w / 2) * z,
+      y: this.h / 2 - (r.y + r.h / 2) * z,
+    };
+    this.positionTextEditor();
+    this.onView();
+    this.requestRender();
+  }
+
+  fitShape(s: Shape) {
+    this.autoFit = false;
+    this.fitRect(shapeAABB(s), 18, true);
+  }
+
   fit() {
-    const c = this.doc.crop;
-    if (!c.w || !this.w) { this.render(); return; }
-    const pad = 56;
-    const z = Math.min((this.w - pad * 2) / c.w, (this.h - pad * 2) / c.h, 1);
-    this.setZoom(Math.max(0.02, z), true);
+    const r = this.refMode ? (this.contentBounds() ?? this.doc.crop) : this.doc.crop;
+    if (!r.w || !this.w) { this.render(); return; }
+    this.fitRect(r, this.refMode ? 18 : 56, this.refMode);
     this.fitted = true;
     this.autoFit = true;
   }
@@ -324,7 +457,7 @@ export class Editor {
   setZoom(z: number, centerDoc = false, at?: Pt) {
     z = Math.max(0.02, Math.min(32, z));
     if (centerDoc) {
-      const c = this.doc.crop;
+      const c = this.refMode ? (this.contentBounds() ?? this.doc.crop) : this.doc.crop;
       this.view = { zoom: z, x: this.w / 2 - (c.x + c.w / 2) * z, y: this.h / 2 - (c.y + c.h / 2) * z };
     } else {
       this.autoFit = false;
@@ -366,7 +499,7 @@ export class Editor {
     const sel = this.selected();
     if (sel.length) {
       for (const s of sel) {
-        if (s.locked) continue;
+        if (this.isLocked(s)) continue;
         applyToShape(s, patch);
         Object.assign(this.styles[toolFor(s)], patch);
       }
@@ -381,7 +514,7 @@ export class Editor {
   /** Photoshop-style [ and ]: grow/shrink the relevant size. */
   stepSize(dir: 1 | -1, big = false) {
     const f = big ? 1.5 : 1.15;
-    const sel = this.selected().filter(s => !s.locked);
+    const sel = this.selected().filter(s => !this.isLocked(s));
     const step = (v: number, min: number, max: number) =>
       Math.max(min, Math.min(max, Math.round((dir > 0 ? Math.max(v + 1, v * f) : Math.min(v - 1, v / f)) * 10) / 10));
     if (sel.length) {
@@ -434,7 +567,7 @@ export class Editor {
   }
 
   deleteSelected() {
-    const del = new Set([...this.selection].filter(id => !this.find(id)?.locked));
+    const del = new Set([...this.selection].filter(id => { const s = this.find(id); return s && !this.isLocked(s); }));
     if (!del.size) return;
     this.doc.shapes = this.doc.shapes.filter(s => !del.has(s.id));
     this.selection.clear();
@@ -514,11 +647,11 @@ export class Editor {
   }
 
   selectAll() {
-    this.select(this.doc.shapes.filter(s => !s.locked && s.visible && this.isActive(s)).map(s => s.id));
+    this.select(this.doc.shapes.filter(s => !this.isLocked(s) && s.visible && this.isActive(s)).map(s => s.id));
   }
 
   nudge(dx: number, dy: number) {
-    const sel = this.selected().filter(s => !s.locked);
+    const sel = this.selected().filter(s => !this.isLocked(s));
     if (!sel.length) return;
     for (const s of sel) translate(s, dx, dy);
     this.commit();
@@ -615,7 +748,7 @@ export class Editor {
     const tol = 5 / this.view.zoom;
     for (let i = this.doc.shapes.length - 1; i >= 0; i--) {
       const s = this.doc.shapes[i];
-      if (!s.visible || s.locked || !this.isActive(s)) continue;
+      if (!s.visible || this.isLocked(s) || !this.isActive(s)) continue;
       if (hitTest(s, p, tol)) return s;
     }
     return null;
@@ -624,7 +757,7 @@ export class Editor {
   private hitHandle(sp: Pt): Handle | null {
     if (this.selection.size !== 1) return null;
     const s = this.selected()[0];
-    if (!s || s.locked || !this.isActive(s)) return null;
+    if (!s || this.isLocked(s) || !this.isActive(s)) return null;
     for (const h of this.handles(s)) {
       if (Math.hypot(h.p.x - sp.x, h.p.y - sp.y) <= HANDLE_R + 3) return h.h;
     }
@@ -720,6 +853,11 @@ export class Editor {
         }
       }
       const s = this.hitShape(p);
+      if (this.refMode) {
+        if (s) { this.select([s.id]); this.fitShape(s); }
+        else this.fit();
+        return;
+      }
       if (s?.type === 'text') { this.select([s.id]); this.startTextEdit(s); }
       else if (s?.type === 'marker') this.onEditMarker(s, this.toScreen({ x: s.x, y: s.y }));
       else if (s && (s.type === 'line' || s.type === 'arrow')) {
@@ -734,7 +872,7 @@ export class Editor {
     cv.addEventListener('wheel', e => {
       e.preventDefault();
       const p = local(e);
-      if (e.ctrlKey || e.metaKey) {
+      if (this.refMode || e.ctrlKey || e.metaKey) {
         const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022));
         this.setZoom(this.view.zoom * factor, false, p);
       } else {
@@ -756,6 +894,12 @@ export class Editor {
   private pointerDown(sp: Pt, e: PointerEvent) {
     if (this.textEditor) { this.finishTextEdit(); if (this.tool === 'text') return; }
     const p = this.toDoc(sp);
+    if (this.refMode && e.button === 2) {
+      // PureRef-style right-drag moves the floating window.
+      this.drag = { kind: 'windrag', lx: e.screenX, ly: e.screenY };
+      this.canvas.style.cursor = 'grabbing';
+      return;
+    }
     if (e.button === 1 || e.button === 2 || this.spaceDown) { // middle / right drag or Space+drag pans
       if (this.spaceDown) this.spaceUsed = true;
       this.drag = { kind: 'pan', sx: sp.x, sy: sp.y, vx: this.view.x, vy: this.view.y };
@@ -805,6 +949,11 @@ export class Editor {
           for (const x of this.selected()) orig.set(x.id, clone(x));
         }
         this.drag = { kind: 'move', start: p, orig, moved: false };
+      } else if (this.refMode && !e.shiftKey) {
+        // PureRef-style: left-drag on empty canvas pans the infinite board (Shift+drag still marquee-selects).
+        if (this.selection.size) { this.selection.clear(); this.onSelection(); }
+        this.drag = { kind: 'pan', sx: sp.x, sy: sp.y, vx: this.view.x, vy: this.view.y };
+        this.canvas.style.cursor = 'grabbing';
       } else {
         this.drag = { kind: 'marquee', start: sp, cur: sp, additive: e.shiftKey ? new Set(this.selection) : new Set() };
         if (!e.shiftKey) { this.selection.clear(); this.onSelection(); }
@@ -893,6 +1042,14 @@ export class Editor {
         this.view.y = d.vy + sp.y - d.sy;
         this.positionTextEditor();
         break;
+      case 'windrag': {
+        const dx = e.screenX - d.lx, dy = e.screenY - d.ly;
+        if (dx || dy) {
+          d.lx = e.screenX; d.ly = e.screenY;
+          this.onWindowDrag(dx, dy);
+        }
+        return;
+      }
       case 'move': {
         let dx = p.x - d.start.x, dy = p.y - d.start.y;
         if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
@@ -901,7 +1058,7 @@ export class Editor {
         else this.guides = null;
         for (const [id, o] of d.orig) {
           const s = this.find(id);
-          if (!s || s.locked) continue;
+          if (!s || this.isLocked(s)) continue;
           Object.assign(s, clone(o));
           translate(s, dx, dy);
         }
@@ -914,7 +1071,7 @@ export class Editor {
         const r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
         this.selection = new Set(d.additive);
         for (const s of this.doc.shapes) {
-          if (s.locked || !s.visible || !this.isActive(s)) continue;
+          if (this.isLocked(s) || !s.visible || !this.isActive(s)) continue;
           const bb = shapeAABB(s);
           if (bb.x < r.x + r.w && bb.x + bb.w > r.x && bb.y < r.y + r.h && bb.y + bb.h > r.y) this.selection.add(s.id);
         }
@@ -1099,7 +1256,7 @@ export class Editor {
     this.drag = null;
     if (!d) return;
     switch (d.kind) {
-      case 'pan': this.updateCursor(); break;
+      case 'pan': case 'windrag': this.updateCursor(); break;
       case 'move': this.guides = null; if (d.moved) this.commit(); else this.requestRender(); break;
       case 'handle': this.commit(); break;
       case 'marquee': this.requestRender(); break;
@@ -1143,7 +1300,7 @@ export class Editor {
     ctx.fillStyle = this.colors.bg;
     ctx.fillRect(0, 0, this.w, this.h);
     const c = this.doc.crop;
-    if (!c.w) return;
+    if (!c.w && !this.doc.shapes.length) return;
 
     ctx.save();
     ctx.translate(this.view.x, this.view.y);
@@ -1153,26 +1310,33 @@ export class Editor {
     const hide = this.editingId ? new Set([this.editingId]) : undefined;
     const time = this.visibleTime();
 
-    // page shadow
-    ctx.save();
-    ctx.shadowColor = this.colors.shadow;
-    ctx.shadowBlur = 28;
-    ctx.shadowOffsetY = 8;
-    ctx.fillStyle = this.doc.kind === 'video' ? '#000000' : '#ffffff';
-    ctx.fillRect(c.x, c.y, c.w, c.h);
-    ctx.restore();
+    if (this.refMode) {
+      // Infinite PureRef-style canvas: no page box, no crop clipping, optional grayscale.
+      if (this.grayscale) ctx.filter = 'grayscale(1)';
+      drawDoc(ctx, this.doc, this.assets, { hide, time, refMode: true });
+      ctx.filter = 'none';
+    } else {
+      // page shadow
+      ctx.save();
+      ctx.shadowColor = this.colors.shadow;
+      ctx.shadowBlur = 28;
+      ctx.shadowOffsetY = 8;
+      ctx.fillStyle = this.doc.kind === 'video' ? '#000000' : '#ffffff';
+      ctx.fillRect(c.x, c.y, c.w, c.h);
+      ctx.restore();
 
-    if (this.tool === 'crop') {
-      ctx.globalAlpha = 0.35;
+      if (this.tool === 'crop') {
+        ctx.globalAlpha = 0.35;
+        drawDoc(ctx, this.doc, this.assets, { hide, time });
+        ctx.globalAlpha = 1;
+      }
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(c.x, c.y, c.w, c.h);
+      ctx.clip();
       drawDoc(ctx, this.doc, this.assets, { hide, time });
-      ctx.globalAlpha = 1;
+      ctx.restore();
     }
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(c.x, c.y, c.w, c.h);
-    ctx.clip();
-    drawDoc(ctx, this.doc, this.assets, { hide, time });
-    ctx.restore();
     ctx.restore();
 
     this.drawOverlay();
@@ -1220,7 +1384,7 @@ export class Editor {
     for (const s of this.selected()) if (this.isActive(s)) this.outline(s);
     if (this.selection.size === 1 && !this.editingId && this.drag?.kind !== 'move') {
       const s = this.selected()[0];
-      if (!s.locked && this.isActive(s)) {
+      if (!this.isLocked(s) && this.isActive(s)) {
         const hs = this.handles(s);
         const rh = hs.find(h => h.h.kind === 'rotate');
         if (rh && isFramed(s)) {

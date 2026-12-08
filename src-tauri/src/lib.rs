@@ -8,12 +8,51 @@ mod winkey;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use settings::{Settings, SettingsState};
 
+const GHOST_SHORTCUT: &str = "CommandOrControl+Shift+G";
+
+#[derive(Clone, Copy)]
+struct WinGeom {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    maximized: bool,
+}
+
+#[derive(Default)]
+struct RefWindowState {
+    saved_normal: Option<WinGeom>,
+    saved_ref: Option<WinGeom>,
+    in_ref: bool,
+    ghost: bool,
+}
+
+struct RefState(Mutex<RefWindowState>);
+
+fn exit_ghost_mode(app: &AppHandle) {
+    let was_ghost = {
+        let state = app.state::<RefState>();
+        let mut st = state.0.lock().unwrap();
+        let g = st.ghost;
+        st.ghost = false;
+        g
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_ignore_cursor_events(false);
+    }
+    if was_ghost {
+        let _ = sync_global_shortcuts(app);
+        let _ = app.emit_to("main", "ghost-mode-changed", false);
+    }
+}
+
 fn show_main(app: &AppHandle) {
+    exit_ghost_mode(app);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -21,13 +60,141 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+fn sync_global_shortcuts(app: &AppHandle) -> Result<(), String> {
+    let hotkey = app.state::<SettingsState>().0.lock().unwrap().hotkey.clone();
+    let ghost = app.state::<RefState>().0.lock().unwrap().ghost;
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    if hotkey.trim().is_empty() {
-        return Ok(());
+    let mut err: Option<String> = None;
+    if !hotkey.trim().is_empty() {
+        if let Err(e) = gs.register(hotkey.as_str()) {
+            err = Some(format!("Could not register {hotkey}: {e}"));
+        }
     }
-    gs.register(hotkey).map_err(|e| format!("Could not register {hotkey}: {e}"))
+    if ghost {
+        let _ = gs.register(GHOST_SHORTCUT);
+    }
+    if let Some(e) = err {
+        Err(e)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn apply_window_opacity(w: &tauri::WebviewWindow, opacity: f64) {
+    use windows::Win32::Foundation::{COLORREF, HWND};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+    };
+    if let Ok(raw) = w.hwnd() {
+        let hwnd = HWND(raw.0 as *mut _);
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            if (style as u32 & WS_EX_LAYERED.0) == 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as i32);
+            }
+            let alpha = (opacity.clamp(0.15, 1.0) * 255.0).round() as u8;
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_window_opacity(_w: &tauri::WebviewWindow, _opacity: f64) {}
+
+#[tauri::command]
+fn set_ref_mode(app: AppHandle, state: tauri::State<'_, RefState>, enabled: bool, always_on_top: bool) -> Result<(), String> {
+    let w = app.get_webview_window("main").ok_or("main window missing")?;
+    let mut st = state.0.lock().unwrap();
+    if enabled {
+        if !st.in_ref {
+            let maximized = w.is_maximized().unwrap_or(false);
+            if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                st.saved_normal = Some(WinGeom { x: pos.x, y: pos.y, w: size.width, h: size.height, maximized });
+            }
+            if maximized {
+                let _ = w.unmaximize();
+            }
+            let _ = w.set_min_size(Some(LogicalSize::new(220.0, 160.0)));
+            if let Some(g) = st.saved_ref {
+                let _ = w.set_size(PhysicalSize::new(g.w, g.h));
+                let _ = w.set_position(PhysicalPosition::new(g.x, g.y));
+            } else {
+                // First time entering ReferenceSnap: compact PureRef-like floating size.
+                let _ = w.set_size(LogicalSize::new(620.0, 460.0));
+            }
+            st.in_ref = true;
+        }
+        let _ = w.set_always_on_top(always_on_top);
+    } else if st.in_ref {
+        if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+            st.saved_ref = Some(WinGeom { x: pos.x, y: pos.y, w: size.width, h: size.height, maximized: false });
+        }
+        let saved = st.saved_normal;
+        let was_ghost = st.ghost;
+        st.in_ref = false;
+        st.ghost = false;
+        drop(st);
+        let _ = w.set_ignore_cursor_events(false);
+        apply_window_opacity(&w, 1.0);
+        let _ = w.set_always_on_top(false);
+        let _ = w.set_min_size(Some(LogicalSize::new(760.0, 480.0)));
+        if let Some(g) = saved {
+            let _ = w.set_size(PhysicalSize::new(g.w, g.h));
+            let _ = w.set_position(PhysicalPosition::new(g.x, g.y));
+            if g.maximized {
+                let _ = w.maximize();
+            }
+        }
+        if was_ghost {
+            let _ = sync_global_shortcuts(&app);
+            let _ = app.emit_to("main", "ghost-mode-changed", false);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_always_on_top(app: AppHandle, on: bool) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_always_on_top(on).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_window_opacity(app: AppHandle, opacity: f64) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        apply_window_opacity(&w, opacity);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_ghost_mode(app: AppHandle, state: tauri::State<'_, RefState>, on: bool) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.set_ignore_cursor_events(on).map_err(|e| e.to_string())?;
+    }
+    {
+        let mut st = state.0.lock().unwrap();
+        st.ghost = on;
+    }
+    let _ = sync_global_shortcuts(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn move_window_by(app: AppHandle, dx: f64, dy: f64) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        let scale = w.scale_factor().unwrap_or(1.0);
+        if let Ok(pos) = w.outer_position() {
+            let nx = pos.x + (dx * scale).round() as i32;
+            let ny = pos.y + (dy * scale).round() as i32;
+            let _ = w.set_position(PhysicalPosition::new(nx, ny));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -49,11 +216,11 @@ fn set_settings(app: AppHandle, state: tauri::State<'_, SettingsState>, settings
         #[cfg(windows)]
         winkey::set_enabled(s.win_shift_s);
         settings::save(&app, &s)?;
-        changed.then(|| s.hotkey.clone())
+        changed
     };
     apply_autostart(&app, start_with_os);
-    if let Some(h) = hotkey_changed {
-        register_hotkey(&app, &h)?;
+    if hotkey_changed {
+        sync_global_shortcuts(&app)?;
     }
     Ok(())
 }
@@ -126,8 +293,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
+                        let is_ghost = app.state::<RefState>().0.lock().unwrap().ghost;
+                        if is_ghost {
+                            if let Ok(gs) = GHOST_SHORTCUT.parse::<Shortcut>() {
+                                if shortcut == &gs {
+                                    exit_ghost_mode(app);
+                                    return;
+                                }
+                            }
+                        }
                         let _ = app.emit_to("main", "hotkey-capture", ());
                     }
                 })
@@ -135,10 +311,10 @@ pub fn run() {
         )
         .manage(capture::CaptureState::default())
         .manage(library::ExportState::default())
+        .manage(RefState(Mutex::new(RefWindowState::default())))
         .setup(|app| {
             let handle = app.handle().clone();
             let s = settings::load(&handle);
-            let hotkey = s.hotkey.clone();
             let start_with_os = s.start_with_os;
             #[cfg(windows)]
             winkey::install(handle.clone(), s.win_shift_s);
@@ -150,7 +326,7 @@ pub fn run() {
             app.manage(library::LibraryState(Mutex::new(library::load_index(&dir))));
 
             apply_autostart(&handle, start_with_os);
-            if let Err(e) = register_hotkey(&handle, &hotkey) {
+            if let Err(e) = sync_global_shortcuts(&handle) {
                 eprintln!("{e}");
             }
 
@@ -215,6 +391,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             set_settings,
+            set_ref_mode,
+            set_always_on_top,
+            set_window_opacity,
+            set_ghost_mode,
+            move_window_by,
             close_main,
             js_log,
             open_release_page,

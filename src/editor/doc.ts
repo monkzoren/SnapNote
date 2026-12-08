@@ -20,7 +20,7 @@ interface Base {
 /** Shapes positioned by a frame: x,y = top-left, w,h size, rot = radians around centre. */
 interface Framed extends Base { x: number; y: number; w: number; h: number; rot: number }
 
-export interface ImageShape extends Framed { type: 'image'; src: string; nw: number; nh: number }
+export interface ImageShape extends Framed { type: 'image'; src: string; nw: number; nh: number; flipX?: boolean; flipY?: boolean }
 export interface RectShape extends Framed { type: 'rect'; color: string; width: number; fill: boolean; radius: number }
 export interface EllipseShape extends Framed { type: 'ellipse'; color: string; width: number; fill: boolean }
 export interface BlurShape extends Framed { type: 'blur'; mode: 'pixelate' | 'blur'; strength: number }

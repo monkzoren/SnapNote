@@ -263,7 +263,7 @@ export async function startApp(p: Platform) {
     editor.canvas.focus();
     toast(d.append ? 'Appended to this SnapNote' : info.settings.autoCopy && p.native ? 'Captured · copied to clipboard' : 'Captured');
   });
-  p.onHotkey(() => void capture(false));
+  p.onHotkey(() => void capture(refMode));
 
   /** Paste / drop an image file: new note if empty, otherwise append. */
   async function addExternalImage(blob: Blob) {
@@ -295,11 +295,11 @@ export async function startApp(p: Platform) {
   });
   stage.addEventListener('dragover', e => { e.preventDefault(); stage.classList.add('drop'); });
   stage.addEventListener('dragleave', () => stage.classList.remove('drop'));
-  stage.addEventListener('drop', e => {
+  stage.addEventListener('drop', async e => {
     e.preventDefault();
     stage.classList.remove('drop');
-    const f = [...(e.dataTransfer?.files ?? [])].find(x => x.type.startsWith('image/'));
-    if (f) void addExternalImage(f);
+    const files = [...(e.dataTransfer?.files ?? [])].filter(x => x.type.startsWith('image/'));
+    for (const f of files) await addExternalImage(f);
   });
 
   // ------------------------------------------------------------------ video
@@ -512,6 +512,129 @@ export async function startApp(p: Platform) {
     await compare.open(before, after);
   }
 
+  // ------------------------------------------------------------------ ReferenceSnap (PureRef-style mode)
+  let refMode = false;
+  let refAlwaysOnTop = load('ref.aot', true);
+  let refOpacity = load('ref.opacity', 1);
+  let refGhost = false;
+
+  const refHud = $('#ref-hud');
+  const refOpacityInput = $<HTMLInputElement>('#ref-opacity');
+  const refOpacityVal = $('#ref-opacity-val');
+
+  function syncRefHud() {
+    $('#ref-aot').classList.toggle('on', refAlwaysOnTop);
+    $('#ref-gray').classList.toggle('on', editor.grayscale);
+    $('#ref-ghost')?.classList.toggle('on', refGhost);
+    const pct = Math.round(refOpacity * 100);
+    refOpacityInput.value = String(pct);
+    refOpacityVal.textContent = `${pct}%`;
+  }
+
+  async function applyRefOpacity(v: number) {
+    refOpacity = Math.max(0.2, Math.min(1, v));
+    store('ref.opacity', refOpacity);
+    syncRefHud();
+    if (refMode) {
+      await p.win.setOpacity(refOpacity);
+      if (!p.native) $('#canvas-host').style.opacity = String(refOpacity);
+    }
+  }
+
+  async function toggleRefAlwaysOnTop() {
+    refAlwaysOnTop = !refAlwaysOnTop;
+    store('ref.aot', refAlwaysOnTop);
+    if (refMode) await p.win.setAlwaysOnTop(refAlwaysOnTop);
+    syncRefHud();
+    toast(refAlwaysOnTop ? 'Always on top' : 'Always on top off');
+  }
+
+  async function setRefGhost(on: boolean) {
+    if (on && !refMode) return;
+    refGhost = on;
+    document.body.classList.toggle('ghost-mode', on);
+    syncRefHud();
+    await p.win.setGhostMode(on);
+    toast(on ? `Ghost mode on – press ${MOD}+Shift+G to interact` : 'Ghost mode off');
+  }
+
+  async function setRefMode(on: boolean) {
+    if (refMode === on) return;
+    if (on && doc.kind === 'video') {
+      toast('ReferenceSnap is for image snaps');
+      return;
+    }
+    if (on) {
+      compare.close();
+      showGallery(false);
+      closeMarkerPopover();
+      editor.finishTextEdit();
+    }
+    refMode = on;
+    document.body.classList.toggle('ref-mode', on);
+    $('#btn-ref').classList.toggle('on', on);
+    if (!on) {
+      refGhost = false;
+      document.body.classList.remove('ghost-mode');
+      $('#canvas-host').style.opacity = '';
+    }
+    editor.setRefMode(on);
+    await p.win.setRefMode(on, refAlwaysOnTop);
+    if (on) {
+      await applyRefOpacity(refOpacity);
+      syncRefHud();
+      editor.canvas.focus();
+      toast(`ReferenceSnap · Right-drag moves window · Scroll zooms · ${MOD}+Shift+R exits`);
+    } else {
+      editor.canvas.focus();
+    }
+  }
+
+  editor.onWindowDrag = (dx, dy) => { void p.win.moveBy(dx, dy); };
+  p.win.onGhostChange(on => {
+    refGhost = on;
+    document.body.classList.toggle('ghost-mode', on);
+    syncRefHud();
+    if (!on && refMode) toast('Ghost mode off');
+  });
+
+  // Hover-only ReferenceSnap HUD: appears when pointer moves near top of window.
+  let refHudTimer = 0;
+  const showRefHud = () => { clearTimeout(refHudTimer); refHud.classList.add('show'); };
+  const hideRefHud = () => {
+    clearTimeout(refHudTimer);
+    refHudTimer = window.setTimeout(() => {
+      if (refHud.matches(':hover') || refHud.contains(document.activeElement)) return;
+      refHud.classList.remove('show');
+    }, 450);
+  };
+  document.addEventListener('mousemove', e => {
+    if (!refMode || refGhost) return;
+    if (e.clientY <= 48) showRefHud();
+    else if (!refHud.matches(':hover')) hideRefHud();
+  });
+  refHud.addEventListener('mouseenter', showRefHud);
+  refHud.addEventListener('mouseleave', hideRefHud);
+  refHud.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest('button') as HTMLElement | null;
+    if (!b) return;
+    switch (b.id) {
+      case 'ref-aot': void toggleRefAlwaysOnTop(); break;
+      case 'ref-gray': editor.setGrayscale(!editor.grayscale); syncRefHud(); toast(editor.grayscale ? 'Grayscale on' : 'Grayscale off'); break;
+      case 'ref-fliph': if (editor.flipSelected('x')) toast('Flipped horizontal'); break;
+      case 'ref-flipv': if (editor.flipSelected('y')) toast('Flipped vertical'); break;
+      case 'ref-pack': toast(editor.packImages() ? 'Images arranged' : 'Add 2+ images to auto-arrange'); break;
+      case 'ref-reset': if (editor.resetSelectedTransform()) toast('Reset transform'); break;
+      case 'ref-fit': editor.fit(); break;
+      case 'ref-cap': void capture(true); break;
+      case 'ref-ghost': void setRefGhost(!refGhost); break;
+      case 'ref-exit': void setRefMode(false); break;
+    }
+    editor.canvas.focus();
+  });
+  refOpacityInput.addEventListener('input', () => void applyRefOpacity(Number(refOpacityInput.value) / 100));
+  syncRefHud();
+
   // ------------------------------------------------------------------ copy & export
   async function copyImage(original = false) {
     if (editor.isEmpty()) { toast('Nothing to copy yet'); return; }
@@ -644,6 +767,7 @@ export async function startApp(p: Platform) {
   $('#btn-capture').addEventListener('click', () => void capture(false));
   $('#btn-append').addEventListener('click', () => void capture(true));
   $('#btn-compare').addEventListener('click', () => void startCompare());
+  $('#btn-ref').addEventListener('click', () => void setRefMode(!refMode));
   $('#btn-video').addEventListener('click', () => void toggleRecording());
   $('#rec-stop').addEventListener('click', () => recorder.stop());
   $('#export-cancel').addEventListener('click', () => exportJob?.cancel());
@@ -748,7 +872,7 @@ export async function startApp(p: Platform) {
       }, 380);
     };
     document.addEventListener('mousemove', e => {
-      if (panel.classList.contains('pinned') || document.body.classList.contains('show-gallery')) return;
+      if (refMode || panel.classList.contains('pinned') || document.body.classList.contains('show-gallery')) return;
       const r = stage.getBoundingClientRect();
       const near = edge === 'right'
         ? e.clientX >= r.right - 18 && e.clientY > r.top && e.clientY < r.bottom
@@ -938,6 +1062,58 @@ export async function startApp(p: Platform) {
       else if (compare.key(e)) e.preventDefault();
       return;
     }
+    if (mod && e.shiftKey && k === 'r') {
+      e.preventDefault();
+      void setRefMode(!refMode);
+      return;
+    }
+    if (refMode) {
+      if (e.key === ' ') { if (!e.repeat) { spaceArmed = true; editor.spaceUsed = false; editor.setSpace(true); } e.preventDefault(); return; }
+      if (mod) {
+        if (k === 'g' && e.shiftKey) { e.preventDefault(); void setRefGhost(!refGhost); return; }
+        if (k === 'z' && !e.shiftKey) { e.preventDefault(); editor.undo(); return; }
+        if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); editor.redo(); return; }
+        if (k === 'c') { e.preventDefault(); void copyImage(); return; }
+        if (k === 'n') { e.preventDefault(); void capture(true); return; }
+        if (k === 'a') { e.preventDefault(); editor.selectAll(); return; }
+        if (k === '0') { e.preventDefault(); editor.fit(); return; }
+        if (k === '1') { e.preventDefault(); editor.setZoom(1); return; }
+        if (k === '=' || k === '+') { e.preventDefault(); editor.setZoom(editor.view.zoom * 1.25); return; }
+        if (k === '-') { e.preventDefault(); editor.setZoom(editor.view.zoom / 1.25); return; }
+        if (k === 'j' || k === 'd') { e.preventDefault(); editor.duplicateSelected(); return; }
+        if (fwd || e.key === 'ArrowUp') { e.preventDefault(); editor.reorder(e.shiftKey ? 'top' : 'up'); return; }
+        if (back || e.key === 'ArrowDown') { e.preventDefault(); editor.reorder(e.shiftKey ? 'bottom' : 'down'); return; }
+        if (k === 'v') return; // paste handled by paste event
+        return;
+      }
+      if (e.altKey) return;
+      switch (k) {
+        case 'g': editor.setGrayscale(!editor.grayscale); syncRefHud(); toast(editor.grayscale ? 'Grayscale on' : 'Grayscale off'); return;
+        case 'h': if (editor.flipSelected('x')) toast('Flipped horizontal'); return;
+        case 'v': if (editor.flipSelected('y')) toast('Flipped vertical'); return;
+        case 'p': toast(editor.packImages() ? 'Images arranged' : 'Add 2+ images to auto-arrange'); return;
+        case 't': void toggleRefAlwaysOnTop(); return;
+        case 'r': if (editor.resetSelectedTransform()) toast('Reset transform'); return;
+        case 'f': {
+          const sel = editor.selected();
+          if (sel.length === 1) editor.fitShape(sel[0]); else editor.fit();
+          return;
+        }
+        case '0': editor.fit(); return;
+        case '1': editor.setZoom(1); return;
+        case '=': case '+': editor.setZoom(editor.view.zoom * 1.25); return;
+        case '-': editor.setZoom(editor.view.zoom / 1.25); return;
+      }
+      switch (e.key) {
+        case 'Escape': if (editor.selection.size) editor.select([]); return;
+        case 'Delete': case 'Backspace': editor.deleteSelected(); e.preventDefault(); return;
+        case 'ArrowLeft': editor.nudge(e.shiftKey ? -10 : -1, 0); e.preventDefault(); return;
+        case 'ArrowRight': editor.nudge(e.shiftKey ? 10 : 1, 0); e.preventDefault(); return;
+        case 'ArrowUp': editor.nudge(0, e.shiftKey ? -10 : -1); e.preventDefault(); return;
+        case 'ArrowDown': editor.nudge(0, e.shiftKey ? 10 : 1); e.preventDefault(); return;
+      }
+      return;
+    }
     if (e.key === ' ') { if (!e.repeat) { spaceArmed = true; editor.spaceUsed = false; editor.setSpace(true); } e.preventDefault(); return; }
     const video = doc.kind === 'video' && !mod && !e.altKey;
     if (video) {
@@ -1075,6 +1251,9 @@ function shortcutTable(): string {
     ['Space + drag', 'Pan'], [`${MOD}+wheel`, 'Zoom'], [`${MOD}+0 / ${MOD}+1`, 'Fit / 100%'],
     ['Tab', 'Focus mode (hide chrome)'], [`${MOD}+H`, 'History'],
     [`${MOD}+Shift+D`, 'Compare two screenshots (A auto-align · H highlight changes · S swap)'],
+    [`${MOD}+Shift+R`, 'ReferenceSnap mode (PureRef-style floating board)'],
+    ['G / H / V / P / F / T / R', 'ReferenceSnap: grayscale · flip H/V · pack grid · fit · on top · reset'],
+    [`${MOD}+Shift+G`, 'ReferenceSnap: toggle ghost (click-through) mode'],
     ['Space (tap) / K', 'Video: play / pause'], [', / .', 'Video: previous / next frame'],
     ['← / → (nothing selected)', 'Video: seek 1 s (Shift: 5 s)'], ['Home / End', 'Video: start / end'],
   ];
@@ -1096,6 +1275,7 @@ function shell(p: Platform): string {
         ${tb('btn-video', 'video', 'Record', 'Record the screen')}
         ${tb('btn-append', 'append', 'Append', `Capture and append to this SnapNote (${MOD}+Shift+N)`)}
         ${tb('btn-compare', 'compare', 'Compare', `Compare two screenshots with a slider (${MOD}+Shift+D)`)}
+        ${tb('btn-ref', 'reference', 'Reference', `ReferenceSnap mode – floating PureRef-style board (${MOD}+Shift+R)`)}
       </div>
       <div class="group compact">
         <button class="tb icon-only" id="btn-undo" title="Undo (${MOD}+Z)">${icon('undo', 18)}</button>
@@ -1130,6 +1310,26 @@ function shell(p: Platform): string {
 
       <main class="stage" id="stage">
         <div id="canvas-host"></div>
+        <div class="ref-hud" id="ref-hud" role="toolbar" aria-label="ReferenceSnap controls">
+          <div class="ref-drag" data-tauri-drag-region title="Drag window (or right-drag anywhere)">${icon('drag', 15)}</div>
+          <button id="ref-aot" title="Always on top (T)">${icon('pin', 15)}</button>
+          <button id="ref-gray" title="Grayscale (G)">${icon('grayscale', 15)}</button>
+          <button id="ref-fliph" title="Flip horizontal (H)">${icon('flipH', 15)}</button>
+          <button id="ref-flipv" title="Flip vertical (V)">${icon('flipV', 15)}</button>
+          <button id="ref-pack" title="Auto-arrange grid (P)">${icon('pack', 15)}</button>
+          <button id="ref-reset" title="Reset transform (R)">${icon('reset', 15)}</button>
+          <button id="ref-fit" title="Fit all (F)">${icon('fit', 15)}</button>
+          <button id="ref-cap" title="Capture & add to board (${MOD}+N)">${icon('camera', 15)}</button>
+          <div class="ref-sep"></div>
+          <label class="ref-op" title="Window opacity">
+            <input id="ref-opacity" type="range" min="20" max="100" step="5" value="100">
+            <span id="ref-opacity-val">100%</span>
+          </label>
+          ${p.native ? `<button id="ref-ghost" title="Ghost / click-through mode (${MOD}+Shift+G to exit)">${icon('ghost', 15)}</button>` : ''}
+          <div class="ref-sep"></div>
+          <button id="ref-exit" class="ref-exit" title="Exit ReferenceSnap (${MOD}+Shift+R)">${icon('close', 15)}<span>Exit</span></button>
+        </div>
+        <div class="ref-ghost-badge" id="ref-ghost-badge">Ghost mode · <kbd>${MOD}+Shift+G</kbd> to interact</div>
         <div class="timeline" id="timeline"></div>
         <div class="ctxbar" id="ctxbar"></div>
         <div class="empty-state">

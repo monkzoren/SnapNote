@@ -595,3 +595,69 @@ body.overlay-mode canvas { position: fixed; inset: 0; width: 100vw; height: 100v
   position: relative; z-index: 2; opacity: 0.95; background: var(--panel-2);
   box-shadow: 0 6px 18px rgba(0,0,0,0.3); transition: none;
 }
+
+/* ------------------------------------------------------------------ ReferenceSnap (PureRef-style mode) */
+.ref-hud, .ref-ghost-badge { display: none; }
+.ref-mode .topbar,
+.ref-mode .rail,
+.ref-mode .side,
+.ref-mode .history,
+.ref-mode .edge-hint,
+.ref-mode .hint,
+.ref-mode .zoom,
+.ref-mode .ctxbar { display: none !important; }
+.ref-mode .app { grid-template-rows: minmax(0, 1fr); }
+.ref-mode .body { grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0; }
+.ref-mode .stage {
+  grid-column: 1; border-radius: 0; border: 1px solid var(--line-2);
+}
+
+.ref-mode .ref-hud {
+  position: absolute; top: 10px; left: 50%; z-index: 25;
+  display: flex; align-items: center; gap: 2px; padding: 4px 6px;
+  max-width: calc(100% - 16px);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow);
+  transform: translate(-50%, -10px); opacity: 0; pointer-events: none;
+  transition: opacity 0.16s var(--ease), transform 0.18s var(--ease);
+}
+.ref-mode .ref-hud.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+.ref-hud .ref-drag {
+  width: 22px; height: 28px; display: grid; place-items: center;
+  color: var(--text-3); cursor: grab;
+}
+.ref-hud .ref-drag:active { cursor: grabbing; }
+.ref-hud button {
+  height: 28px; min-width: 28px; padding: 0 6px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  color: var(--text-2); transition: background 0.12s, color 0.12s;
+}
+.ref-hud button:hover { background: var(--hover); color: var(--text); }
+.ref-hud button.on { background: var(--accent-soft); color: var(--accent); }
+.ref-hud .ref-exit { padding: 0 9px 0 7px; font-size: 11.5px; font-weight: 600; color: var(--text); }
+.ref-hud .ref-exit:hover { background: var(--danger); color: #fff; }
+.ref-hud .ref-sep { width: 1px; height: 16px; margin: 0 3px; background: var(--line-2); flex: none; }
+.ref-hud .ref-op {
+  display: inline-flex; align-items: center; gap: 5px; padding: 0 4px;
+  color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.ref-hud .ref-op input[type=range] {
+  width: 56px; accent-color: var(--accent); cursor: pointer; margin: 0;
+}
+.ref-hud .ref-op span { min-width: 30px; text-align: right; }
+
+.ref-mode.ghost-mode .ref-hud { display: none; }
+.ref-mode.ghost-mode .stage { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.ref-mode.ghost-mode .ref-ghost-badge {
+  position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 25;
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 999px; font-size: 11px; font-weight: 500; color: var(--text-2);
+  background: color-mix(in srgb, var(--panel) 82%, transparent);
+  border: 1px solid var(--line-2); pointer-events: none; white-space: nowrap;
+}
+
+@media (max-width: 460px) {
+  .ref-hud .ref-op span, .ref-hud .ref-exit span { display: none; }
+  .ref-hud .ref-op input[type=range] { width: 42px; }
+}

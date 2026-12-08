@@ -27,6 +27,7 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | **Annotate video** | Recordings open in the same editor: arrows, shapes, text, markers, brush and blur all work on video. Each annotation shows for 3 s from where you paused (blur covers the whole clip); retime it in the timeline under the video by dragging its bar or its ends, or with *Start here / End here / Whole clip*. Blur follows the moving picture. **Export video** burns the annotations into a new MP4 (H.264) or WebM, with the audio kept and the crop applied. MP4 is offered where the system's WebView can encode it (WebView2 on Windows, macOS); otherwise WebM; Quick Copy copies the current frame; Copy Text adds each marker's timestamp. |
 | **Append** | Take another snip and stack it under the current SnapNote, so one note can hold a whole flow. |
 | **Compare** | Put two screenshots on top of each other and drag a divider between Before and After. SnapNote lines them up by their content automatically (different snip areas, changed content, even a different display scaling), can highlight the changed pixels, and copies the comparison as an image. Pick any two snaps from history, or two screenshots appended into one note. |
+| **ReferenceSnap** | Press **Reference** (<kbd>Ctrl+Shift+R</kbd>) to turn the current Snap workspace into a PureRef-inspired floating reference board: borderless always-on-top window, infinite canvas with unlocked drag/scale/rotate/flip/pack-grid, grayscale view, window opacity, click-through ghost mode (<kbd>Ctrl+Shift+G</kbd>), right-drag window movement, scroll zoom, and multi-image drag-and-drop. |
 | **Layers** | Every annotation is a layer: select, move, scale, rotate, reorder (drag in the panel), rename, hide, lock. Screenshots are locked layers, so clicking around never moves them by accident. |
 | **Tools** | Select, crop (non-destructive), arrow, line, rectangle, ellipse, brush, highlighter, text, numbered marker, blur/pixelate. |
 | **Numbered markers** | Click to drop ①, ②, ③… then type the note. Numbers stay sequential when you delete or reorder (drag in the Annotations list). |
@@ -53,6 +54,8 @@ Built with [Tauri 2](https://tauri.app) (Rust backend, system webview) and a dep
 | Ctrl+] / Ctrl+[ | Bring forward / send backward (Shift: to front/back) | Alt+drag | Duplicate while moving |
 | Space+drag | Pan | Ctrl+wheel | Zoom |
 | Ctrl+Shift+D | Compare two screenshots | A / H / S / R (in compare) | Auto-align / highlight changes / swap / reset |
+| Ctrl+Shift+R | ReferenceSnap (PureRef-style board) | G / H / V / P / F / T / R (in ref) | Grayscale / flip H/V / pack grid / fit / on top / reset |
+| Ctrl+Shift+G (in ref) | Ghost (click-through) mode | Right-drag / Scroll (in ref) | Move window / zoom |
 | Alt+drag, Alt+arrows (in compare) | Move the After image by hand | ← / → (in compare) | Move the divider |
 | Ctrl+0 / Ctrl+1 | Fit / 100 % | Ctrl+H | History |
 | Shift while drawing | Square / circle / 15° angles / straight brush line | Alt while drawing | From centre |
