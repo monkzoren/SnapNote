@@ -4,7 +4,8 @@ import { withWebmDuration } from './editor/webm';
 import { Timeline } from './ui/timeline';
 import { Assets, renderToCanvas } from './editor/render';
 import {
-  Doc, Tool, newDoc, newNoteId, markersInOrder, imageBounds, fmtTime, type MarkerShape, type ImageShape,
+  Doc, Tool, newDoc, newNoteId, annotationsInOrder, markersInOrder, markerNumber, imageBounds, fmtTime,
+  type AnnotationShape, type MarkerShape, type ImageShape,
 } from './editor/doc';
 import { canvasBytes, type Platform, type Entry, type CaptureMode, type LibraryInfo } from './platform';
 import { icon } from './ui/icons';
@@ -97,7 +98,7 @@ export async function startApp(p: Platform) {
     renderLayers(layersEl, editor);
     const active = document.activeElement;
     if (!(active && annEl.contains(active))) renderAnnotations(annEl, editor);
-    $('#ann-count').textContent = String(markersInOrder(doc).length || '');
+    $('#ann-count').textContent = String(annotationsInOrder(doc).length || '');
     if (doc.kind === 'video') timeline.render();
   }
 
@@ -146,6 +147,7 @@ export async function startApp(p: Platform) {
   editor.onTool = () => refreshTools();
   editor.onView = () => { $('#zoom-val').textContent = `${Math.round(editor.view.zoom * 100)}%`; };
   editor.onEditMarker = (m, sp) => openMarkerPopover(m, sp);
+  editor.onTextInput = () => refreshPanels();
 
   bindLayers(layersEl, editor);
   bindAnnotations(annEl, editor);
@@ -162,12 +164,11 @@ export async function startApp(p: Platform) {
   }
 
   function metaOf(d: Doc): Entry {
-    const ms = markersInOrder(d);
-    const texts = d.shapes.filter(s => s.type === 'text').map(s => (s as any).text as string);
+    const anns = annotationsInOrder(d);
     return {
       id: d.id, title: d.title, created: d.created, updated: Date.now(),
       width: Math.round(d.crop.w), height: Math.round(d.crop.h), kind: d.kind,
-      markers: ms.length, text: [...ms.map(m => m.text), ...texts].join('\n').slice(0, 4000),
+      markers: anns.length, text: anns.map(s => s.text).join('\n').slice(0, 4000),
     };
   }
 
@@ -529,16 +530,42 @@ export async function startApp(p: Platform) {
 
   async function copyText() {
     editor.finishTextEdit();
-    const ms = markersInOrder(doc).filter(m => m.text.trim());
-    if (!ms.length) { toast('Add numbered markers (N) with text first'); return; }
+    const items = annotationsInOrder(doc).filter(s => s.text.trim());
+    if (!items.length) { toast('Add text (T) or numbered markers (N) first'); return; }
     // Video notes: prefix each note with when it appears.
-    const at = (m: MarkerShape) => doc.kind === 'video' ? `[${fmtTime(m.t0 ?? 0)}] ` : '';
-    const text = ms.map((m, i) => `${i + 1}. ${at(m)}${m.text.trim().replace(/\n/g, '\n   ')}`).join('\n');
-    const html = `<ol>${ms.map(m => `<li>${esc(at(m))}${esc(m.text.trim()).replace(/\n/g, '<br>')}</li>`).join('')}</ol>`;
+    const at = (s: AnnotationShape) => doc.kind === 'video' ? `[${fmtTime(s.t0 ?? 0)}] ` : '';
+    const text = items.map(s => {
+      const body = s.text.trim();
+      if (s.type === 'marker') return `${markerNumber(doc, s)}. ${at(s)}${body.replace(/\n/g, '\n   ')}`;
+      return `${at(s)}${body}`;
+    }).join('\n');
+    const htmlParts: string[] = [];
+    let i = 0;
+    while (i < items.length) {
+      if (items[i].type === 'marker') {
+        const firstNum = markerNumber(doc, items[i] as MarkerShape);
+        const lis: string[] = [];
+        while (i < items.length && items[i].type === 'marker') {
+          const m = items[i] as MarkerShape;
+          const n = markerNumber(doc, m);
+          lis.push(`<li value="${n}">${esc(at(m))}${esc(m.text.trim()).replace(/\n/g, '<br>')}</li>`);
+          i++;
+        }
+        htmlParts.push(`<ol${firstNum !== 1 ? ` start="${firstNum}"` : ''}>${lis.join('')}</ol>`);
+      } else {
+        const s = items[i];
+        htmlParts.push(`<p>${esc(at(s))}${esc(s.text.trim()).replace(/\n/g, '<br>')}</p>`);
+        i++;
+      }
+    }
+    const html = htmlParts.join('');
+    const allMarkers = items.every(s => s.type === 'marker');
     try {
       await p.copyText(text, html);
       flashCopy();
-      toast(`${ms.length} note${ms.length > 1 ? 's' : ''} copied as a numbered list`);
+      toast(allMarkers
+        ? `${items.length} note${items.length > 1 ? 's' : ''} copied as a numbered list`
+        : `${items.length} annotation${items.length > 1 ? 's' : ''} copied`);
     } catch (e) { toast(`Copy failed: ${e}`, 'err'); }
   }
 

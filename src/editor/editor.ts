@@ -123,6 +123,8 @@ export class Editor {
   onView: () => void = () => {};
   /** Asked to edit a marker's label (UI shows a popover). */
   onEditMarker: (m: MarkerShape, screen: Pt) => void = () => {};
+  /** Fired on live keystrokes while editing a text shape on the canvas. */
+  onTextInput: () => void = () => {};
 
   constructor(private host: HTMLElement, doc: Doc, assets: Assets) {
     this.canvas = document.createElement('canvas');
@@ -474,11 +476,24 @@ export class Editor {
     this.commit();
   }
 
+  /** Reorder an annotation in the layer stack; renumbers markers if a marker moved. */
+  moveAnnotation(id: string, toIndex: number) {
+    const i = this.doc.shapes.findIndex(s => s.id === id);
+    if (i < 0) return;
+    const [s] = this.doc.shapes.splice(i, 1);
+    this.doc.shapes.splice(Math.max(0, Math.min(this.doc.shapes.length, toIndex > i ? toIndex - 1 : toIndex)), 0, s);
+    if (s.type === 'marker') {
+      let seq = 1;
+      for (const x of this.doc.shapes) if (x.type === 'marker') x.seq = seq++;
+    }
+    this.commit();
+  }
+
   patchShape(id: string, patch: Partial<Shape>, commit = true) {
     const s = this.find(id);
     if (!s) return;
     Object.assign(s, patch);
-    if (s.type === 'text' && ('text' in patch || 'size' in patch || 'bg' in patch)) this.resizeText(s, s.size);
+    if (s.type === 'text' && ('size' in patch || 'bg' in patch)) this.resizeText(s, s.size);
     this.relayout(s);
     commit ? this.commit() : this.requestRender();
   }
@@ -530,6 +545,7 @@ export class Editor {
       this.layoutText(s);
       this.positionTextEditor();
       this.requestRender();
+      this.onTextInput();
     };
     ta.addEventListener('input', sync);
     ta.addEventListener('keydown', e => {

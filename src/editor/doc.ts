@@ -102,6 +102,13 @@ export function newDoc(id = newNoteId()): Doc {
   };
 }
 
+export type AnnotationShape = MarkerShape | TextShape;
+
+/** Markers and text annotations in layer-stack order (bottom layer first). */
+export function annotationsInOrder(doc: Doc): AnnotationShape[] {
+  return doc.shapes.filter((s): s is AnnotationShape => s.type === 'marker' || s.type === 'text');
+}
+
 export function markersInOrder(doc: Doc): MarkerShape[] {
   return (doc.shapes.filter(s => s.type === 'marker') as MarkerShape[]).sort((a, b) => a.seq - b.seq);
 }

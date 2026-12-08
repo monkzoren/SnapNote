@@ -1,6 +1,6 @@
 import type { Editor, ToolStyle } from '../editor/editor';
 import { styleOf, layerName, DEFAULT_SPAN } from '../editor/editor';
-import { markersInOrder, markerNumber, fmtTime, type Shape, type Tool } from '../editor/doc';
+import { annotationsInOrder, markerNumber, fmtTime, type Shape, type Tool } from '../editor/doc';
 import { setTiming } from './timeline';
 import { icon } from './icons';
 import { esc } from './dom';
@@ -76,12 +76,18 @@ export function bindLayers(list: HTMLElement, ed: Editor) {
 
 // ---------------------------------------------------------------- Annotations list
 export function renderAnnotations(list: HTMLElement, ed: Editor) {
-  const ms = markersInOrder(ed.doc);
-  list.innerHTML = ms.map((m, i) => `
-    <li data-id="${m.id}" class="${ed.selection.has(m.id) ? 'sel' : ''}">
-      <span class="lnum" style="background:${m.color}">${i + 1}</span>
-      <textarea rows="1" placeholder="Describe feedback point…" spellcheck="true">${esc(m.text)}</textarea>
-    </li>`).join('') || `<li class="empty">Use the numbered marker <kbd>N</kbd> to add feedback points. Their text is copied as a numbered list.</li>`;
+  const items = annotationsInOrder(ed.doc);
+  list.innerHTML = items.map(s => {
+    const badge = s.type === 'marker'
+      ? `<span class="lnum" style="background:${s.color}">${markerNumber(ed.doc, s)}</span>`
+      : `<span class="licon" style="color:${s.color}">${icon('text', 16)}</span>`;
+    const placeholder = s.type === 'marker' ? 'Describe feedback point…' : 'Text annotation…';
+    return `
+    <li data-id="${s.id}" class="${ed.selection.has(s.id) ? 'sel' : ''}">
+      ${badge}
+      <textarea rows="1" placeholder="${placeholder}" spellcheck="true">${esc(s.text)}</textarea>
+    </li>`;
+  }).join('') || `<li class="empty">Use text <kbd>T</kbd> or numbered markers <kbd>N</kbd> to add annotation notes.</li>`;
   list.querySelectorAll('textarea').forEach(autoGrow);
 }
 
@@ -100,17 +106,24 @@ export function bindAnnotations(list: HTMLElement, ed: Editor) {
   list.addEventListener('change', () => ed.commit());
   list.addEventListener('focusin', e => {
     const li = (e.target as HTMLElement).closest('li') as HTMLElement | null;
-    if (li?.dataset.id) { ed.selection.clear(); ed.selection.add(li.dataset.id); ed.requestRender(); }
+    if (li?.dataset.id) {
+      list.querySelectorAll('li.sel').forEach(x => x.classList.remove('sel'));
+      li.classList.add('sel');
+      ed.selection.clear();
+      ed.selection.add(li.dataset.id);
+      ed.requestRender();
+    }
   });
   list.addEventListener('keydown', e => {
     e.stopPropagation();
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); (e.target as HTMLElement).blur(); }
   });
-  // drag the number badge to renumber
-  enableReorder(list, 'li', '.lnum', (dragId, targetId, above) => {
-    const ids = markersInOrder(ed.doc).map(m => m.id).filter(id => id !== dragId);
-    ids.splice(ids.indexOf(targetId) + (above ? 0 : 1), 0, dragId);
-    ed.setMarkerOrder(ids);
+  // drag the badge or text icon to reorder in the layer stack
+  enableReorder(list, 'li', '.lnum, .licon', (dragId, targetId, above) => {
+    const targetIdx = ed.doc.shapes.findIndex(s => s.id === targetId);
+    if (targetIdx < 0) return;
+    // list is bottom → top: "above" in the list = lower layer index
+    ed.moveAnnotation(dragId, above ? targetIdx : targetIdx + 1);
   });
 }
 
