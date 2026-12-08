@@ -1,4 +1,10 @@
-SnapNote 0.1.9
+SnapNote 0.1.10
+
+## What's new in 0.1.10
+- **ReferenceSnap mode** (`Ctrl+Shift+R` / `Cmd+Shift+R`, or the **Reference** button in the top bar): turns the current Snap workspace into a PureRef-inspired floating reference board — borderless always-on-top window, compact min size (remembers and restores window size/position on exit), infinite canvas with unlocked drag/scale/rotate, right-drag window movement, scroll zoom, and left-drag pan.
+- **Reference board tools**: hover-only floating HUD at the top edge with Always on Top (`T`), Grayscale (`G`), Flip Horizontal/Vertical (`H`/`V`), Auto-arrange Pack Grid (`P`), Reset transform (`R`), Fit (`F`), multi-image drag-and-drop, and capture/paste directly onto the board.
+- **Window opacity & Ghost (click-through) mode**: adjust translucency with the HUD opacity slider and toggle click-through overlay with `Ctrl+Shift+G` (global shortcut or tray click exits Ghost mode).
+- **Lines & arrows**: 90° elbow, smooth curve, and draggable control points; normal text layers now appear in the Annotations panel in layer-stack order.
 
 ## What's new in 0.1.9
 - Fixed: **videos showed a length of 0:00**, so the timeline couldn't be scrubbed and annotations couldn't be timed. Existing recordings show the right length the next time you open them.
