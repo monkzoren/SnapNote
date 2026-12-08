@@ -1051,8 +1051,8 @@ function hintFor(t: Tool): string {
   const map: Partial<Record<Tool, string>> = {
     select: `Drag to move · Right-drag or <kbd>Space</kbd>+drag to pan · <kbd>Shift</kbd> multi-select · <kbd>Alt</kbd>-drag duplicate · ${m}<kbd>J</kbd> duplicate · ${m}<kbd>↑</kbd>/<kbd>↓</kbd> or ${m}<kbd>]</kbd>/<kbd>[</kbd> layer order`,
     crop: 'Drag the edges or draw a new area · <kbd>Enter</kbd> apply · <kbd>Esc</kbd> done',
-    arrow: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
-    line: `Drag to draw · <kbd>Shift</kbd> snaps angles · ${common}`,
+    arrow: `Drag to draw · Select to drag midpoints & add control points (double-click a point to remove) · <kbd>Shift</kbd> snaps angles · ${common}`,
+    line: `Drag to draw · Select to drag midpoints & add control points (double-click a point to remove) · <kbd>Shift</kbd> snaps angles · ${common}`,
     rect: `Drag to draw · <kbd>Shift</kbd> square · <kbd>Alt</kbd> from centre · ${common}`,
     ellipse: `Drag to draw · <kbd>Shift</kbd> circle · <kbd>Alt</kbd> from centre · ${common}`,
     brush: `Draw freehand · <kbd>Shift</kbd> straight line · ${common}`,

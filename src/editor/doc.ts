@@ -42,7 +42,14 @@ export interface MarkerShape extends Base {
   /** Max label text width so the pill stays inside the canvas, maintained by the editor. */
   maxW?: number;
 }
-interface LineBase extends Base { x1: number; y1: number; x2: number; y2: number; color: string; width: number }
+export type LineStyle = 'straight' | 'elbow' | 'curved';
+interface LineBase extends Base {
+  x1: number; y1: number; x2: number; y2: number; color: string; width: number;
+  /** Routing style: straight segments, 90° elbow, or smooth curve. Missing = 'straight'. */
+  style?: LineStyle;
+  /** Intermediate control points between (x1,y1) and (x2,y2). */
+  pts?: Pt[];
+}
 export interface StraightLineShape extends LineBase { type: 'line' }
 export interface ArrowShape extends LineBase { type: 'arrow' }
 export type LineShape = StraightLineShape | ArrowShape;

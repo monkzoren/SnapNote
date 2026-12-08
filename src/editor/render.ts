@@ -1,6 +1,6 @@
 import {
   Doc, Shape, ImageShape, BlurShape, StrokeShape, TextShape, MarkerShape, LineShape,
-  Rect, imageBounds, markerNumber, activeAt,
+  Pt, Rect, imageBounds, markerNumber, activeAt,
 } from './doc';
 
 export const FONT_STACK = `'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif`;
@@ -326,36 +326,209 @@ export function arrowHead(width: number) {
   return { len, half: len * 0.55 };
 }
 
+/** Ordered waypoints of a line/arrow: start, intermediate control points, end. */
+export function lineWaypoints(s: LineShape): Pt[] {
+  return [{ x: s.x1, y: s.y1 }, ...(s.pts ?? []), { x: s.x2, y: s.y2 }];
+}
+
+function elbowCorners(a: Pt, b: Pt, singleSpan: boolean): Pt[] {
+  if (Math.abs(b.x - a.x) < 0.5 || Math.abs(b.y - a.y) < 0.5) return [];
+  if (singleSpan) {
+    if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) {
+      const mx = (a.x + b.x) / 2;
+      return [{ x: mx, y: a.y }, { x: mx, y: b.y }];
+    }
+    const my = (a.y + b.y) / 2;
+    return [{ x: a.x, y: my }, { x: b.x, y: my }];
+  }
+  return Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)
+    ? [{ x: b.x, y: a.y }]
+    : [{ x: a.x, y: b.y }];
+}
+
+function curvedSpans(w: Pt[]): [Pt, Pt, Pt, Pt][] {
+  if (w.length === 2) {
+    const [a, b] = w;
+    if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) {
+      const mx = (a.x + b.x) / 2;
+      return [[a, { x: mx, y: a.y }, { x: mx, y: b.y }, b]];
+    }
+    const my = (a.y + b.y) / 2;
+    return [[a, { x: a.x, y: my }, { x: b.x, y: my }, b]];
+  }
+  const spans: [Pt, Pt, Pt, Pt][] = [];
+  for (let i = 0; i < w.length - 1; i++) {
+    const p0 = w[Math.max(0, i - 1)];
+    const p1 = w[i];
+    const p2 = w[i + 1];
+    const p3 = w[Math.min(w.length - 1, i + 2)];
+    spans.push([
+      p1,
+      { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 },
+      { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 },
+      p2,
+    ]);
+  }
+  return spans;
+}
+
+function evalCubic(p0: Pt, c1: Pt, c2: Pt, p3: Pt, t: number): Pt {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x,
+    y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y,
+  };
+}
+
+function simplifyPolyline(pts: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of pts) {
+    const prev = out[out.length - 1];
+    if (prev && Math.hypot(p.x - prev.x, p.y - prev.y) < 0.5) continue;
+    if (out.length >= 2) {
+      const a = out[out.length - 2], b = out[out.length - 1];
+      const cross = Math.abs((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+      if (cross < 0.5 && (p.x - b.x) * (b.x - a.x) + (p.y - b.y) * (b.y - a.y) >= 0) {
+        out[out.length - 1] = p;
+        continue;
+      }
+    }
+    out.push(p);
+  }
+  return out.length >= 2 ? out : pts.slice(0, 2);
+}
+
+/** Sampled polyline along the rendered path of a line/arrow (used for drawing, hit-testing, AABB, and outlines). */
+export function linePathPoints(s: LineShape): Pt[] {
+  const w = lineWaypoints(s);
+  const style = s.style ?? 'straight';
+  if (style === 'straight') return w;
+  if (style === 'elbow') {
+    const single = w.length === 2;
+    const raw: Pt[] = [w[0]];
+    for (let i = 0; i < w.length - 1; i++) {
+      raw.push(...elbowCorners(w[i], w[i + 1], single), w[i + 1]);
+    }
+    return simplifyPolyline(raw);
+  }
+  const spans = curvedSpans(w);
+  const STEPS = 28;
+  const out: Pt[] = [spans[0][0]];
+  for (const [p0, c1, c2, p3] of spans) {
+    for (let j = 1; j <= STEPS; j++) out.push(evalCubic(p0, c1, c2, p3, j / STEPS));
+  }
+  return out;
+}
+
+/** Midpoint on the rendered path for each span (between consecutive waypoints), for add-control-point handles. */
+export function lineSegmentMidpoints(s: LineShape): Pt[] {
+  const w = lineWaypoints(s);
+  const style = s.style ?? 'straight';
+  if (style === 'curved') {
+    return curvedSpans(w).map(([p0, c1, c2, p3]) => evalCubic(p0, c1, c2, p3, 0.5));
+  }
+  if (style === 'elbow') {
+    const single = w.length === 2;
+    const out: Pt[] = [];
+    for (let i = 0; i < w.length - 1; i++) {
+      const a = w[i], b = w[i + 1];
+      const corners = elbowCorners(a, b, single);
+      if (corners.length === 1) out.push(corners[0]);
+      else out.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    }
+    return out;
+  }
+  const out: Pt[] = [];
+  for (let i = 0; i < w.length - 1; i++) {
+    out.push({ x: (w[i].x + w[i + 1].x) / 2, y: (w[i].y + w[i + 1].y) / 2 });
+  }
+  return out;
+}
+
+/** Polyline points belonging to a specific span `i` (between waypoint i and i+1). */
+export function lineSpanPoints(s: LineShape, i: number): Pt[] {
+  const w = lineWaypoints(s);
+  const style = s.style ?? 'straight';
+  if (style === 'straight') return [w[i], w[i + 1]];
+  if (style === 'elbow') {
+    return [w[i], ...elbowCorners(w[i], w[i + 1], w.length === 2), w[i + 1]];
+  }
+  const [p0, c1, c2, p3] = curvedSpans(w)[i];
+  const out: Pt[] = [p0];
+  for (let j = 1; j <= 20; j++) out.push(evalCubic(p0, c1, c2, p3, j / 20));
+  return out;
+}
+
+function polylineLength(pts: Pt[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  return len;
+}
+
+function trimPolylineEnd(pts: Pt[], dist: number): Pt[] {
+  if (dist <= 0 || pts.length < 2) return pts;
+  let rem = dist;
+  for (let i = pts.length - 1; i >= 1; i--) {
+    const a = pts[i - 1], b = pts[i];
+    const seg = Math.hypot(b.x - a.x, b.y - a.y);
+    if (seg >= rem && seg > 1e-6) {
+      const t = (seg - rem) / seg;
+      return [...pts.slice(0, i), { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }];
+    }
+    rem -= seg;
+  }
+  return [pts[0], pts[0]];
+}
+
 function drawLine(ctx: CanvasRenderingContext2D, s: LineShape) {
   ctx.save();
   ctx.globalAlpha *= s.opacity;
   ctx.strokeStyle = ctx.fillStyle = s.color;
   ctx.lineWidth = s.width;
   ctx.lineCap = 'round';
-  const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const ux = dx / len, uy = dy / len;
-  let ex = s.x2, ey = s.y2;
-  if (s.type === 'arrow') {
+  ctx.lineJoin = 'round';
+  const pts = linePathPoints(s);
+  const totalLen = polylineLength(pts);
+  let shaft = pts;
+  if (s.type === 'arrow' && pts.length >= 2) {
+    const end = pts[pts.length - 1];
+    let prev = pts[pts.length - 2];
+    for (let i = pts.length - 2; i >= 0; i--) {
+      if (Math.hypot(end.x - pts[i].x, end.y - pts[i].y) >= 0.5) { prev = pts[i]; break; }
+    }
+    const dx = end.x - prev.x, dy = end.y - prev.y;
+    const segLen = Math.hypot(dx, dy) || 1;
+    const ux = dx / segLen, uy = dy / segLen;
     const h = arrowHead(s.width);
-    const hl = Math.min(h.len, len * 0.6);
+    const hl = Math.min(h.len, (totalLen || 1) * 0.6);
     const hw = hl * 0.55;
-    ex = s.x2 - ux * hl * 0.8;
-    ey = s.y2 - uy * hl * 0.8;
+    shaft = trimPolylineEnd(pts, hl * 0.8);
     ctx.beginPath();
-    ctx.moveTo(s.x2, s.y2);
-    ctx.lineTo(s.x2 - ux * hl - uy * hw, s.y2 - uy * hl + ux * hw);
-    ctx.quadraticCurveTo(s.x2 - ux * hl * 0.75, s.y2 - uy * hl * 0.75, s.x2 - ux * hl + uy * hw, s.y2 - uy * hl - ux * hw);
+    ctx.moveTo(end.x, end.y);
+    ctx.lineTo(end.x - ux * hl - uy * hw, end.y - uy * hl + ux * hw);
+    ctx.quadraticCurveTo(end.x - ux * hl * 0.75, end.y - uy * hl * 0.75, end.x - ux * hl + uy * hw, end.y - uy * hl - ux * hw);
     ctx.closePath();
-    ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(1, s.width * 0.5);
     ctx.fill();
     ctx.stroke();
     ctx.lineWidth = s.width;
   }
   ctx.beginPath();
-  ctx.moveTo(s.x1, s.y1);
-  ctx.lineTo(ex, ey);
+  ctx.moveTo(shaft[0].x, shaft[0].y);
+  if ((s.style ?? 'straight') === 'elbow' && shaft.length >= 3) {
+    const maxR = Math.min(10, s.width * 1.6);
+    for (let i = 1; i < shaft.length - 1; i++) {
+      const a = shaft[i - 1], b = shaft[i], c = shaft[i + 1];
+      const d1 = Math.hypot(b.x - a.x, b.y - a.y);
+      const d2 = Math.hypot(c.x - b.x, c.y - b.y);
+      const r = Math.min(maxR, d1 * 0.45, d2 * 0.45);
+      if (r > 0.5) ctx.arcTo(b.x, b.y, c.x, c.y, r);
+      else ctx.lineTo(b.x, b.y);
+    }
+    ctx.lineTo(shaft[shaft.length - 1].x, shaft[shaft.length - 1].y);
+  } else {
+    for (let i = 1; i < shaft.length; i++) ctx.lineTo(shaft[i].x, shaft[i].y);
+  }
   ctx.stroke();
   ctx.restore();
 }

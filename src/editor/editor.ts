@@ -1,8 +1,11 @@
 import {
-  Doc, Shape, Tool, Pt, Rect, FramedShape, MarkerShape, LineShape, StrokeShape, TextShape,
+  Doc, Shape, Tool, Pt, Rect, FramedShape, MarkerShape, LineShape, LineStyle, StrokeShape, TextShape,
   ImageShape, isFramed, uid, union, imageBounds, markersInOrder, activeAt, TYPE_LABEL,
 } from './doc';
-import { Assets, drawDoc, markerGeom, textBox, measureText, rotatedAABB, FONT_STACK, TEXT_PAD, contrastOn } from './render';
+import {
+  Assets, drawDoc, markerGeom, textBox, measureText, rotatedAABB, FONT_STACK, TEXT_PAD, contrastOn,
+  lineWaypoints, linePathPoints, lineSegmentMidpoints, lineSpanPoints,
+} from './render';
 
 export interface ToolStyle {
   color: string;
@@ -13,10 +16,11 @@ export interface ToolStyle {
   bg: boolean;     // text background
   blurMode: 'pixelate' | 'blur';
   strength: number;
+  lineStyle: LineStyle;
 }
 
 const DEFAULT_STYLES: Record<Tool, ToolStyle> = (() => {
-  const base: ToolStyle = { color: '#ef4444', width: 4, opacity: 1, fill: false, size: 22, bg: false, blurMode: 'pixelate', strength: 12 };
+  const base: ToolStyle = { color: '#ef4444', width: 4, opacity: 1, fill: false, size: 22, bg: false, blurMode: 'pixelate', strength: 12, lineStyle: 'straight' };
   return {
     select: { ...base }, crop: { ...base },
     arrow: { ...base, width: 5 }, line: { ...base },
@@ -32,7 +36,9 @@ const DEFAULT_STYLES: Record<Tool, ToolStyle> = (() => {
 type Handle =
   | { kind: 'resize'; hx: -1 | 0 | 1; hy: -1 | 0 | 1 }
   | { kind: 'rotate' }
-  | { kind: 'p1' } | { kind: 'p2' };
+  | { kind: 'p1' } | { kind: 'p2' }
+  | { kind: 'pt'; index: number }
+  | { kind: 'addPt'; index: number };
 
 type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
@@ -441,8 +447,7 @@ export class Editor {
     for (const s of this.selected()) {
       const c = clone(s);
       c.id = uid();
-      if (c.type === 'line' || c.type === 'arrow') { c.x1 += 16; c.y1 += 16; c.x2 += 16; c.y2 += 16; }
-      else { (c as any).x += 16; (c as any).y += 16; }
+      translate(c, 16, 16);
       if (c.type === 'marker') c.seq = this.nextSeq();
       add.push(c);
     }
@@ -629,10 +634,22 @@ export class Editor {
   /** Handles in screen space. */
   private handles(s: Shape): { h: Handle; p: Pt }[] {
     if (s.type === 'line' || s.type === 'arrow') {
-      return [
+      const out: { h: Handle; p: Pt }[] = [
         { h: { kind: 'p1' }, p: this.toScreen({ x: s.x1, y: s.y1 }) },
         { h: { kind: 'p2' }, p: this.toScreen({ x: s.x2, y: s.y2 }) },
       ];
+      if (s.pts) {
+        s.pts.forEach((pt, index) => out.push({ h: { kind: 'pt', index }, p: this.toScreen(pt) }));
+      }
+      const w = lineWaypoints(s);
+      const mids = lineSegmentMidpoints(s);
+      mids.forEach((m, index) => {
+        const a = this.toScreen(w[index]), b = this.toScreen(w[index + 1]);
+        if (Math.hypot(b.x - a.x, b.y - a.y) >= 24) {
+          out.push({ h: { kind: 'addPt', index }, p: this.toScreen(m) });
+        }
+      });
+      return out;
     }
     if (s.type === 'marker') return [];
     const out: { h: Handle; p: Pt }[] = [];
@@ -688,10 +705,30 @@ export class Editor {
     cv.addEventListener('pointerup', e => { this.pointerUp(local(e), e); });
     cv.addEventListener('pointercancel', e => { this.pointerUp(local(e), e); });
     cv.addEventListener('dblclick', e => {
-      const p = this.toDoc(local(e));
+      const sp = local(e);
+      const p = this.toDoc(sp);
+      if (this.tool === 'select') {
+        const h = this.hitHandle(sp);
+        if (h?.kind === 'pt') {
+          const sel = this.selected()[0];
+          if (sel && (sel.type === 'line' || sel.type === 'arrow') && sel.pts) {
+            sel.pts.splice(h.index, 1);
+            if (!sel.pts.length) delete sel.pts;
+            this.commit();
+            return;
+          }
+        }
+      }
       const s = this.hitShape(p);
       if (s?.type === 'text') { this.select([s.id]); this.startTextEdit(s); }
       else if (s?.type === 'marker') this.onEditMarker(s, this.toScreen({ x: s.x, y: s.y }));
+      else if (s && (s.type === 'line' || s.type === 'arrow')) {
+        this.select([s.id]);
+        const idx = nearestLineSpan(s, p);
+        if (!s.pts) s.pts = [];
+        s.pts.splice(idx, 0, { x: p.x, y: p.y });
+        this.commit();
+      }
       else if (this.tool === 'crop') this.setTool('select');
     });
     cv.addEventListener('wheel', e => {
@@ -739,7 +776,15 @@ export class Editor {
     if (this.tool === 'select') {
       const h = this.hitHandle(sp);
       if (h) {
-        this.drag = { kind: 'handle', handle: h, start: p, orig: clone(this.selected()[0]) };
+        const sel = this.selected()[0];
+        if (h.kind === 'addPt' && sel && (sel.type === 'line' || sel.type === 'arrow')) {
+          if (!sel.pts) sel.pts = [];
+          sel.pts.splice(h.index, 0, { x: p.x, y: p.y });
+          this.drag = { kind: 'handle', handle: { kind: 'pt', index: h.index }, start: p, orig: clone(sel) };
+          this.requestRender();
+          return;
+        }
+        this.drag = { kind: 'handle', handle: h, start: p, orig: clone(sel) };
         return;
       }
       const s = this.hitShape(p);
@@ -801,7 +846,7 @@ export class Editor {
         return;
       }
       case 'line': case 'arrow':
-        shape = { ...base, type: this.tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: st.color, width: st.width };
+        shape = { ...base, type: this.tool, x1: p.x, y1: p.y, x2: p.x, y2: p.y, color: st.color, width: st.width, style: st.lineStyle };
         break;
       case 'rect':
         shape = { ...base, type: 'rect', x: p.x, y: p.y, w: 0, h: 0, rot: 0, color: st.color, width: st.width, fill: st.fill, radius: Math.min(8, st.width * 1.5) };
@@ -966,14 +1011,36 @@ export class Editor {
     const o = d.orig;
     if (d.handle.kind === 'p1' || d.handle.kind === 'p2') {
       if (s.type !== 'line' && s.type !== 'arrow') return;
-      const ax = d.handle.kind === 'p1' ? s.x2 : s.x1, ay = d.handle.kind === 'p1' ? s.y2 : s.y1;
+      const anchor = d.handle.kind === 'p1'
+        ? (s.pts?.[0] ?? { x: s.x2, y: s.y2 })
+        : (s.pts?.[s.pts.length - 1] ?? { x: s.x1, y: s.y1 });
       let x = p.x, y = p.y;
       if (e.shiftKey) {
-        const a = Math.round(Math.atan2(y - ay, x - ax) / (Math.PI / 12)) * (Math.PI / 12);
-        const len = Math.hypot(x - ax, y - ay);
-        x = ax + Math.cos(a) * len; y = ay + Math.sin(a) * len;
+        const a = Math.round(Math.atan2(y - anchor.y, x - anchor.x) / (Math.PI / 12)) * (Math.PI / 12);
+        const len = Math.hypot(x - anchor.x, y - anchor.y);
+        x = anchor.x + Math.cos(a) * len; y = anchor.y + Math.sin(a) * len;
       }
       if (d.handle.kind === 'p1') { s.x1 = x; s.y1 = y; } else { s.x2 = x; s.y2 = y; }
+      return;
+    }
+    if (d.handle.kind === 'pt') {
+      if ((s.type !== 'line' && s.type !== 'arrow') || !s.pts?.[d.handle.index]) return;
+      const idx = d.handle.index;
+      const prev = idx > 0 ? s.pts[idx - 1] : { x: s.x1, y: s.y1 };
+      const next = idx + 1 < s.pts.length ? s.pts[idx + 1] : { x: s.x2, y: s.y2 };
+      let x = p.x, y = p.y;
+      if (e.shiftKey && (s.style ?? 'straight') === 'straight') {
+        const a = Math.round(Math.atan2(y - prev.y, x - prev.x) / (Math.PI / 12)) * (Math.PI / 12);
+        const len = Math.hypot(x - prev.x, y - prev.y);
+        x = prev.x + Math.cos(a) * len; y = prev.y + Math.sin(a) * len;
+      } else if (s.style === 'elbow' && !(e.ctrlKey || e.metaKey)) {
+        const tol = 6 / this.view.zoom;
+        if (Math.abs(x - prev.x) < tol) x = prev.x;
+        else if (Math.abs(x - next.x) < tol) x = next.x;
+        if (Math.abs(y - prev.y) < tol) y = prev.y;
+        else if (Math.abs(y - next.y) < tol) y = next.y;
+      }
+      s.pts[idx] = { x, y };
       return;
     }
     if (!isFramed(o) || !isFramed(s)) return;
@@ -984,6 +1051,7 @@ export class Editor {
       s.rot = a;
       return;
     }
+    if (d.handle.kind !== 'resize') return;
     const { hx, hy } = d.handle;
     const lp = rot({ x: p.x - c0.x, y: p.y - c0.y }, -o.rot);
     if (s.type === 'text' && o.type === 'text' && !hy) {
@@ -1161,11 +1229,31 @@ export class Editor {
           ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(rh.p.x, rh.p.y); ctx.stroke();
         }
         for (const h of hs) {
+          if (h.h.kind === 'addPt') {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(h.p.x, h.p.y, HANDLE_R - 2, 0, Math.PI * 2);
+            ctx.fillStyle = accent;
+            ctx.globalAlpha = 0.72;
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.restore();
+            continue;
+          }
           ctx.beginPath();
           ctx.arc(h.p.x, h.p.y, h.h.kind === 'rotate' ? HANDLE_R - 0.5 : HANDLE_R - 1.5, 0, Math.PI * 2);
           ctx.fillStyle = h.h.kind === 'rotate' ? accent : '#fff';
           ctx.fill();
           ctx.stroke();
+          if (h.h.kind === 'pt') {
+            ctx.beginPath();
+            ctx.arc(h.p.x, h.p.y, 2, 0, Math.PI * 2);
+            ctx.fillStyle = accent;
+            ctx.fill();
+          }
         }
       }
     }
@@ -1201,8 +1289,13 @@ export class Editor {
   private outline(s: Shape) {
     const ctx = this.ctx;
     if (s.type === 'line' || s.type === 'arrow') {
-      const a = this.toScreen({ x: s.x1, y: s.y1 }), b = this.toScreen({ x: s.x2, y: s.y2 });
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      const pts = linePathPoints(s);
+      ctx.beginPath();
+      pts.forEach((pt, i) => {
+        const sp = this.toScreen(pt);
+        i ? ctx.lineTo(sp.x, sp.y) : ctx.moveTo(sp.x, sp.y);
+      });
+      ctx.stroke();
       return;
     }
     if (s.type === 'marker') {
@@ -1226,6 +1319,19 @@ export class Editor {
 }
 
 // ------------------------------------------------------------ helpers
+function nearestLineSpan(s: LineShape, p: Pt): number {
+  const spans = lineWaypoints(s).length - 1;
+  let bestIdx = 0, bestDist = Infinity;
+  for (let i = 0; i < spans; i++) {
+    const pts = lineSpanPoints(s, i);
+    for (let j = 0; j + 1 < pts.length; j++) {
+      const d = distSeg(p, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y);
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    }
+  }
+  return bestIdx;
+}
+
 function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string) {
   ctx.save();
   ctx.font = `600 11px ${FONT_STACK}`;
@@ -1239,6 +1345,8 @@ function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number
 
 function handleCursor(h: Handle, s: Shape | undefined): string {
   if (h.kind === 'rotate') return 'grab';
+  if (h.kind === 'pt') return 'move';
+  if (h.kind === 'addPt') return 'copy';
   if (h.kind !== 'resize') return 'crosshair';
   const angle = (Math.atan2(h.hy, h.hx) + (s && 'rot' in s ? s.rot : 0)) * 180 / Math.PI;
   const a = ((Math.round(angle / 45) % 4) + 4) % 4;
@@ -1250,7 +1358,10 @@ function cropCursor(hx: number, hy: number) {
 }
 
 function translate(s: Shape, dx: number, dy: number) {
-  if (s.type === 'line' || s.type === 'arrow') { s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy; }
+  if (s.type === 'line' || s.type === 'arrow') {
+    s.x1 += dx; s.y1 += dy; s.x2 += dx; s.y2 += dy;
+    if (s.pts) for (const pt of s.pts) { pt.x += dx; pt.y += dy; }
+  }
   else { s.x += dx; s.y += dy; }
 }
 
@@ -1269,7 +1380,12 @@ export function shapeAABB(s: Shape): Rect {
   switch (s.type) {
     case 'line': case 'arrow': {
       const pad = s.width / 2;
-      return { x: Math.min(s.x1, s.x2) - pad, y: Math.min(s.y1, s.y2) - pad, w: Math.abs(s.x2 - s.x1) + pad * 2, h: Math.abs(s.y2 - s.y1) + pad * 2 };
+      let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+      for (const pt of linePathPoints(s)) {
+        minx = Math.min(minx, pt.x); maxx = Math.max(maxx, pt.x);
+        miny = Math.min(miny, pt.y); maxy = Math.max(maxy, pt.y);
+      }
+      return { x: minx - pad, y: miny - pad, w: maxx - minx + pad * 2, h: maxy - miny + pad * 2 };
     }
     case 'marker': {
       const g = markerGeom(s);
@@ -1282,8 +1398,14 @@ export function shapeAABB(s: Shape): Rect {
 
 function hitTest(s: Shape, p: Pt, tol: number): boolean {
   switch (s.type) {
-    case 'line': case 'arrow':
-      return distSeg(p, s.x1, s.y1, s.x2, s.y2) <= tol + s.width / 2 + 2;
+    case 'line': case 'arrow': {
+      const r = tol + s.width / 2 + 2;
+      const pts = linePathPoints(s);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        if (distSeg(p, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= r) return true;
+      }
+      return false;
+    }
     case 'marker': {
       const g = markerGeom(s);
       if (Math.hypot(p.x - s.x, p.y - s.y) <= g.r + tol) return true;
@@ -1331,6 +1453,7 @@ function applyToShape(s: Shape, p: Partial<ToolStyle>) {
   if (p.color !== undefined && 'color' in s) s.color = p.color;
   if (p.width !== undefined && 'width' in s) s.width = p.width;
   if (p.fill !== undefined && (s.type === 'rect' || s.type === 'ellipse')) s.fill = p.fill;
+  if ((s.type === 'line' || s.type === 'arrow') && p.lineStyle !== undefined) s.style = p.lineStyle;
   if (s.type === 'text') {
     if (p.bg !== undefined) s.bg = p.bg;
     if (p.size !== undefined) s.size = p.size;
@@ -1350,6 +1473,7 @@ export function styleOf(s: Shape, fallback: ToolStyle): ToolStyle {
   if ('color' in s) st.color = s.color;
   if ('width' in s) st.width = s.width;
   if (s.type === 'rect' || s.type === 'ellipse') st.fill = s.fill;
+  if (s.type === 'line' || s.type === 'arrow') st.lineStyle = s.style ?? 'straight';
   if (s.type === 'text') { st.size = s.size; st.bg = s.bg; }
   if (s.type === 'marker') st.size = s.size;
   if (s.type === 'blur') { st.blurMode = s.mode; st.strength = s.strength; }

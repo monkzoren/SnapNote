@@ -203,9 +203,9 @@ function enableReorder(
 }
 
 // ---------------------------------------------------------------- Context bar (properties)
-const TOOL_PROPS: Record<Tool, ('color' | 'width' | 'fill' | 'size' | 'bg' | 'blur' | 'opacity')[]> = {
+const TOOL_PROPS: Record<Tool, ('color' | 'lineStyle' | 'width' | 'fill' | 'size' | 'bg' | 'blur' | 'opacity')[]> = {
   select: [], crop: [],
-  arrow: ['color', 'width', 'opacity'], line: ['color', 'width', 'opacity'],
+  arrow: ['color', 'lineStyle', 'width', 'opacity'], line: ['color', 'lineStyle', 'width', 'opacity'],
   rect: ['color', 'width', 'fill', 'opacity'], ellipse: ['color', 'width', 'fill', 'opacity'],
   brush: ['color', 'width', 'opacity'], highlight: ['color', 'width', 'opacity'],
   text: ['color', 'size', 'bg', 'opacity'], marker: ['color', 'size', 'opacity'],
@@ -243,6 +243,17 @@ export function renderContextBar(bar: HTMLElement, ed: Editor) {
     parts.push(`<div class="swatches">${SWATCHES.map(c => `<button class="sw${c.toLowerCase() === st.color.toLowerCase() ? ' on' : ''}" data-color="${c}" style="--c:${c}" title="${c}"></button>`).join('')}
       <label class="sw custom" title="Custom colour"><input type="color" value="${st.color}" data-act="color"></label></div>`);
   }
+  if (props.includes('lineStyle')) {
+    const ls = st.lineStyle ?? 'straight';
+    parts.push(`<div class="seg" title="Line shape">
+      <button class="${ls === 'straight' ? 'on' : ''}" data-line="straight" title="Straight">Straight</button>
+      <button class="${ls === 'elbow' ? 'on' : ''}" data-line="elbow" title="90° angles">90°</button>
+      <button class="${ls === 'curved' ? 'on' : ''}" data-line="curved" title="Smooth curve">Curved</button>
+    </div>`);
+    if (sel.some(s => (s.type === 'line' || s.type === 'arrow') && s.pts?.length)) {
+      parts.push(`<button class="pill-btn" data-act="line-reset" title="Remove all control points">Reset points</button>`);
+    }
+  }
   if (props.includes('width')) parts.push(slider('width', 'Size', st.width, 1, 60, 'px', '[ ]'));
   if (props.includes('size')) parts.push(slider('size', sizeLabel, st.size, 8, 120, 'px', '[ ]'));
   if (props.includes('fill')) parts.push(`<button class="pill-btn${st.fill ? ' on' : ''}" data-act="fill">Fill</button>`);
@@ -275,9 +286,14 @@ export function bindContextBar(bar: HTMLElement, ed: Editor) {
     const b = t.closest('button') as HTMLElement | null;
     if (!b) return;
     if (b.dataset.color) ed.applyStyle({ color: b.dataset.color });
+    else if (b.dataset.line) ed.applyStyle({ lineStyle: b.dataset.line as ToolStyle['lineStyle'] });
     else if (b.dataset.blur) ed.applyStyle({ blurMode: b.dataset.blur as ToolStyle['blurMode'] });
     else if (b.dataset.act === 'fill') ed.applyStyle({ fill: !b.classList.contains('on') });
     else if (b.dataset.act === 'bg') ed.applyStyle({ bg: !b.classList.contains('on') });
+    else if (b.dataset.act === 'line-reset') {
+      for (const s of ed.selected()) if ((s.type === 'line' || s.type === 'arrow') && !s.locked) delete s.pts;
+      ed.commit();
+    }
     else if (b.dataset.act === 'crop-done') ed.setTool('select');
     else if (b.dataset.act === 'crop-reset') ed.resetCrop();
     else if (b.dataset.act?.startsWith('t-')) retime(ed, b.dataset.act);
