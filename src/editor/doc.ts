@@ -77,6 +77,16 @@ export interface Doc {
   crop: Rect;
   /** Canvas follows the screenshot layers until the user crops by hand. */
   autoCrop?: boolean;
+  /** Source application name captured from the active window. */
+  app?: string;
+  /** Source window title captured from the active window. */
+  windowTitle?: string;
+  /** Source machine / device name. */
+  device?: string;
+  /** Starred / pinned in the gallery. */
+  pinned?: boolean;
+  /** User-assigned tags / collections. */
+  tags?: string[];
 }
 
 export function isFramed(s: Shape): s is FramedShape {

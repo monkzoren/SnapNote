@@ -1,4 +1,11 @@
-SnapNote 0.1.10
+SnapNote 0.1.11
+
+## What's new in 0.1.11
+- **Automatic capture context**: new captures automatically record the source application, window title, and machine name (customizable under Settings → Device name) and generate cleaner default titles — while keeping the flat cloud-sync-friendly library layout.
+- **Gallery grouping & collapsible sections**: switch between **Date**, **App**, **Window**, **Machine**, and **Flat** views with collapsible section headers and 60 fps virtualized scrolling.
+- **Collapsible facet sidebar**: combine filters across Smart Views (*Pinned*, *Annotated*, *Today*, *Last 7 days*, *Images*, *Videos*), captured **Apps**, **Machines** (shown automatically when syncing across multiple devices), and user **Tags**, plus inline pin and tag editing on cards.
+- **Session burst stacks**: rapid captures from the same app collapse into layered stack cards that expand inline and offer one-click **Compare** for the latest two shots in a burst.
+- **History strip polish**: subtle day dividers (*Today*, *Yesterday*, *Dec 5*), pinned badges, hover app pills, and richer tooltips.
 
 ## What's new in 0.1.10
 - **ReferenceSnap mode** (`Ctrl+Shift+R` / `Cmd+Shift+R`, or the **Reference** button in the top bar): turns the current Snap workspace into a PureRef-inspired floating reference board — borderless always-on-top window, compact min size (remembers and restores window size/position on exit), infinite canvas with unlocked drag/scale/rotate, right-drag window movement, scroll zoom, and left-drag pan.

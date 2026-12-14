@@ -14,10 +14,16 @@ export interface Entry {
   kind: 'image' | 'video';
   markers: number;
   text: string;
+  app?: string;
+  windowTitle?: string;
+  device?: string;
+  pinned?: boolean;
+  tags?: string[];
 }
 
 export interface Settings {
   libraryDir?: string | null;
+  deviceName?: string | null;
   hotkey: string;
   autoCopy: boolean;
   closeToTray: boolean;
@@ -32,6 +38,8 @@ export interface LibraryInfo {
   defaultDir: string;
   cloud: { name: string; path: string }[];
   settings: Settings;
+  deviceName: string;
+  detectedDeviceName: string;
 }
 
 export type CaptureMode = 'rect' | 'window' | 'free' | 'full';
@@ -42,6 +50,9 @@ export interface CaptureDone {
   width: number;
   height: number;
   append: boolean;
+  app?: string;
+  windowTitle?: string;
+  device?: string;
 }
 
 export interface RawImage { width: number; height: number; data: Uint8ClampedArray }
@@ -260,7 +271,17 @@ async function browserPlatform(): Promise<Platform> {
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
       return true;
     },
-    async libraryInfo() { return { dir: 'Browser storage (IndexedDB)', defaultDir: '', cloud: [], settings }; },
+    async libraryInfo() {
+      const detected = 'Browser';
+      return {
+        dir: 'Browser storage (IndexedDB)',
+        defaultDir: '',
+        cloud: [],
+        settings,
+        deviceName: settings.deviceName?.trim() || detected,
+        detectedDeviceName: detected,
+      };
+    },
     async setLibraryDir() { return this.listNotes(); },
     async pickFolder() { return null; },
     async setSettings(s) { Object.assign(settings, s); },
@@ -272,15 +293,32 @@ async function browserPlatform(): Promise<Platform> {
       async setGhostMode() {}, async moveBy() {}, onGhostChange() {},
     },
     // extra, browser-only helper used by startCapture and tests
-    async injectCapture(c: HTMLCanvasElement, target: { noteId: string; append: boolean }) {
+    async injectCapture(
+      c: HTMLCanvasElement,
+      target: { noteId: string; append: boolean; app?: string; windowTitle?: string; device?: string },
+    ) {
       const imageId = `img-${Date.now()}`;
       const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
       last = { width: c.width, height: c.height, data };
       await this.writeNoteFile(target.noteId, `${imageId}.png`, await canvasBytes(c));
-      captureCb({ noteId: target.noteId, imageId, width: c.width, height: c.height, append: target.append });
+      captureCb({
+        noteId: target.noteId,
+        imageId,
+        width: c.width,
+        height: c.height,
+        append: target.append,
+        app: target.app,
+        windowTitle: target.windowTitle,
+        device: target.device ?? (settings.deviceName?.trim() || 'Browser'),
+      });
       return imageId;
     },
-  } as Platform & { injectCapture: (c: HTMLCanvasElement, t: { noteId: string; append: boolean }) => Promise<string> };
+  } as Platform & {
+    injectCapture: (
+      c: HTMLCanvasElement,
+      t: { noteId: string; append: boolean; app?: string; windowTitle?: string; device?: string },
+    ) => Promise<string>;
+  };
 }
 
 export const isTauri = '__TAURI_INTERNALS__' in window;

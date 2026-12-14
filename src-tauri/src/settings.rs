@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -8,6 +8,8 @@ use tauri::{AppHandle, Manager};
 pub struct Settings {
     /// Where notes live. Point it at a Google Drive / Dropbox / OneDrive folder to sync.
     pub library_dir: Option<String>,
+    /// Optional friendly machine name recorded on captures (defaults to OS hostname).
+    pub device_name: Option<String>,
     /// Global capture shortcut, e.g. "Alt+Shift+S".
     pub hotkey: String,
     /// Copy every fresh capture to the clipboard straight away (like Snipping Tool).
@@ -28,6 +30,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             library_dir: None,
+            device_name: None,
             hotkey: "Alt+Shift+S".into(),
             auto_copy: true,
             close_to_tray: true,
@@ -37,6 +40,59 @@ impl Default for Settings {
             default_mode: "rect".into(),
         }
     }
+}
+
+/// Best-effort OS machine name, cached once per process.
+pub fn detected_device_name() -> String {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let env_name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(n) = env_name {
+            return clean_hostname(&n);
+        }
+        if let Ok(s) = std::fs::read_to_string("/etc/hostname") {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return clean_hostname(trimmed);
+            }
+        }
+        if let Ok(out) = std::process::Command::new("hostname").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return clean_hostname(&s);
+                }
+            }
+        }
+        if cfg!(target_os = "macos") {
+            "This Mac".into()
+        } else if cfg!(target_os = "windows") {
+            "This PC".into()
+        } else {
+            "Desktop".into()
+        }
+    })
+    .clone()
+}
+
+fn clean_hostname(raw: &str) -> String {
+    raw.trim()
+        .strip_suffix(".local")
+        .unwrap_or(raw.trim())
+        .to_string()
+}
+
+pub fn effective_device_name(s: &Settings) -> String {
+    s.device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(detected_device_name)
 }
 
 pub struct SettingsState(pub Mutex<Settings>);

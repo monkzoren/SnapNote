@@ -21,6 +21,10 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::settings::{self, SettingsState};
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -36,6 +40,21 @@ pub struct Entry {
     /// Annotation text, used for search.
     #[serde(default)]
     pub text: String,
+    /// Source application name captured from the active window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Source window title captured from the active window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    /// Machine / device name where this note was captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Starred / pinned in the gallery.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+    /// User-assigned tags / collections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Default)]
@@ -288,15 +307,21 @@ pub struct LibraryInfo {
     default_dir: String,
     cloud: Vec<CloudFolder>,
     settings: settings::Settings,
+    device_name: String,
+    detected_device_name: String,
 }
 
 #[tauri::command]
 pub fn library_info(app: AppHandle) -> LibraryInfo {
+    let s = app.state::<SettingsState>().0.lock().unwrap().clone();
+    let device_name = settings::effective_device_name(&s);
     LibraryInfo {
         dir: library_dir(&app).to_string_lossy().into(),
         default_dir: default_dir(&app).to_string_lossy().into(),
         cloud: detect_cloud_folders(&app),
-        settings: app.state::<SettingsState>().0.lock().unwrap().clone(),
+        settings: s,
+        device_name,
+        detected_device_name: settings::detected_device_name(),
     }
 }
 
